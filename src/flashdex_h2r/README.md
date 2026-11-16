@@ -3,6 +3,7 @@
 Runs the native FlashDexRetarget recipe on sealed `h2r-task-v1` task directories and serves the trained
 policy to the H2R evaluator (`h2r-evaluation-v2`). Usage, evaluation commands and the interpretation of
 results are documented on the benchmark side (`docs/methods/flashdexretarget.md` in h2r_bench).
+What differs from upstream and what is kept is listed in [docs/upstream-differences.md](../../docs/upstream-differences.md).
 
 | Module | Role |
 | --- | --- |
