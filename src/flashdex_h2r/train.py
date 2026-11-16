@@ -94,7 +94,8 @@ def main(argv=None) -> None:
         "overrides": overrides, "seed": int(cfg.seed), "num_envs": int(cfg.num_envs),
         "physics_dt_s": float(cfg.sim.dt), "decimation": int(cfg.decimation),
         "control_dt_s": float(cfg.sim.dt) * int(cfg.decimation), "budget_env_steps": int(cfg.num_env_steps),
-        "setup_seconds": setup_seconds, "method_commit": _git_head(), "torch": torch.__version__,
+        "setup_seconds": setup_seconds, "method_commit": _git_head(), "method_tree_modified": _git_modified(),
+        "torch": torch.__version__,
         "mujoco_warp": __import__("importlib.metadata").metadata.version("mujoco-warp"),
     }
     (output / "h2r_training.json").write_text(json.dumps(record, indent=1))
@@ -129,6 +130,18 @@ def _git_head():
 
         return subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True,
                               check=True).stdout.strip()
+    except Exception:
+        return None
+
+
+def _git_modified():
+    """Whether tracked or untracked source files differ from method_commit (None if unknown)."""
+    try:
+        import subprocess
+
+        out = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain", "--", "src", "config", "third_party"],
+                             capture_output=True, text=True, check=True).stdout
+        return bool(out.strip())
     except Exception:
         return None
 
