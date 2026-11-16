@@ -1,0 +1,46 @@
+# @package _global_
+# FlashDexRetarget on an H2R training group (flashdex_h2r.train): the native configuration with the MJWarp
+# backend, the benchmark robot and the §4.10 composite-object terms. Budget: the confirmed 400M env steps per
+# group with the native stop-when-all-solved.
+num_env_steps: 400_000_000
+
+commands:
+  _target_: flashdex_h2r.mjwarp.terms.H2RMotionTrackingCommandCfg
+obs:
+  _target_: flashdex_h2r.mjwarp.terms.H2RMotionTrackingObs
+rewards:
+  _target_: flashdex_h2r.mjwarp.terms.H2RMotionTrackingRewards
+terminations:
+  _target_: flashdex_h2r.mjwarp.terms.H2RMotionTrackingTerminations
+
+runner:
+  agent:
+    buffer_device_type: cpu   # the 50M-row buffer (88 GB) does not fit an 80 GB GPU; native switch
+
+logger:
+  wandb:
+    mode: offline
+
+eval:
+  callbacks:
+    - _target_: evaluation.callbacks.motion_tracking_eval_setup.MotionTrackingEvalSetup
+      command_name: ${commands.name}
+      num_per_motion: ${eval.num_per_motion}
+      start_frame: ${eval.command.start_frame}
+
+    - _target_: evaluation.callbacks.tracking_performance.TrackingPerformance
+      grace_steps: 15
+      threshold_ks: [0.5, 1.0, 2.0]
+      thresholds:
+        obj_trans:   0.03
+        tip_trans:   0.06
+        obj_rot_deg: 30.0
+        joint_trans: 0.08
+      command_name: ${commands.name}
+
+    - _target_: evaluation.callbacks.contact_performance.ContactPerformance
+      grace_steps: 15
+      command_name: ${commands.name}
+
+    - _target_: flashdex_h2r.mjwarp.terms.H2RRolloutRecord
+      command_name: ${commands.name}

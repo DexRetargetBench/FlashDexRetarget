@@ -55,7 +55,8 @@ dev = [
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["agents*", "evaluation*", "utils*", "retarget*", "common*", "envs*", "simulator*", "runner*"]
+include = ["agents*", "evaluation*", "utils*", "retarget*", "common*", "envs*", "simulator*", "runner*",
+           "flashdex_h2r*"]
 namespaces = true
 
 # ─── Linter / formatter ───────────────────────────────────────────────────

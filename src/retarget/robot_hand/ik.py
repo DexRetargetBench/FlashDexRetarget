@@ -7,6 +7,7 @@ import mujoco
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from common.robot_naming import is_wrist_joint, wrist_joints
 from retarget.human_demo import clips as C
 from retarget.robot_hand import scene as S
 
@@ -72,27 +73,31 @@ def _ik_model(spec: mujoco.MjSpec, names: list[str], cfg) -> mujoco.MjModel:
 
 class _Solver:
     def __init__(self, m: mujoco.MjModel, ref: np.ndarray, names: list[str], sides, rng: np.random.Generator,
-                 cfg, fps: float) -> None:
-        self.m, self.d, self.ref, self.nq_obj, self.rng = m, mujoco.MjData(m), ref, 7 * len(sides), rng
-        self.objects = [(m.nq - self.nq_obj + 7 * i, TARGETS.index(f"{s}_object")) for i, s in enumerate(sides)]
+                 cfg, fps: float, columns: list[str] | None = None, objects: list[str] | None = None) -> None:
+        """columns: the target name of each ref column (default TARGETS); objects: the object target names, one free
+        body each, whose qpos close the model (default: one object per side)."""
+        self.columns = list(TARGETS if columns is None else columns)
+        col = self.columns.index
+        objects = [f"{s}_object" for s in sides] if objects is None else list(objects)
+        self.m, self.d, self.ref, self.nq_obj, self.rng = m, mujoco.MjData(m), ref, 7 * len(objects), rng
+        self.objects = [(m.nq - self.nq_obj + 7 * i, col(n)) for i, n in enumerate(objects)]
         self.n_guess, self.guess_steps, self.jitter = cfg.n_guess, cfg.guess_steps, cfg.guess_jitter
         self.sim_steps = max(1, int(1.0 / fps / cfg.sim_dt))
         self.settle_steps = cfg.settle_steps
         body = lambda n: m.body_mocapid[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, f"target_{n}")]  # noqa: E731
-        self.targets = [(body(n), TARGETS.index(n), "tip" in n) for n in names]
-        self.tips = [(mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, n), TARGETS.index(n))
+        self.targets = [(body(n), col(n), "tip" in n) for n in names]
+        self.tips = [(mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, n), col(n))
                      for n in names if "tip" in n]
-        self.palms = []  # forearm joints: pos x y z, rot z x y
-        for s, pre in (("right", "R"), ("left", "L")):
+        self.palms = []  # wrist joints: 3 translations, then 3 rotations
+        for s in ("right", "left"):
             if f"{s}_palm" not in names:
                 continue
-            jids = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, f"{pre}_forearm_{a}_joint")
-                    for a in ("pos_x", "pos_y", "pos_z", "rot_z", "rot_x", "rot_y")]
+            jids = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, j) for j in wrist_joints(s)]
             self.palms.append((mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, f"{s}_palm"),
-                               m.jnt_qposadr[jids], m.jnt_dofadr[jids], TARGETS.index(f"{s}_palm")))
+                               m.jnt_qposadr[jids], m.jnt_dofadr[jids], col(f"{s}_palm")))
         self.tip_eq = [i for i in range(m.neq) if "tip" in (m.equality(i).name or "")]
         self.act_qadr = m.jnt_qposadr[m.actuator_trnid[:, 0]]
-        wrist = np.array(["forearm" in m.joint(j).name for j in m.actuator_trnid[:, 0]])
+        wrist = np.array([is_wrist_joint(m.joint(j).name) for j in m.actuator_trnid[:, 0]])
         self.finger_act, self.wrist_act = np.flatnonzero(~wrist), np.flatnonzero(wrist)
         jid = m.actuator_trnid[self.finger_act, 0]
         self.open_q = np.clip(0.0, m.jnt_range[jid, 0], m.jnt_range[jid, 1])  # 0 = straight fingers
@@ -154,8 +159,8 @@ class _Solver:
         m, d = self.m, self.d
         shift = {}
         for _, _, _, col in self.palms:
-            side = TARGETS[col].split("_")[0]
-            shift.update({k: self._back(t, col) * backoff for k, n in enumerate(TARGETS)
+            side = self.columns[col].split("_")[0]
+            shift.update({k: self._back(t, col) * backoff for k, n in enumerate(self.columns)
                           if n.startswith(side) and "object" not in n})
         contact = int(mujoco.mjtDisableBit.mjDSBL_CONTACT)
         m.opt.disableflags |= contact
@@ -207,7 +212,7 @@ class _Solver:
         m.opt.disableflags &= ~act
         d.eq_active[self.tip_eq] = 0
         d.ctrl[self.finger_act] = shape
-        palms = [(mid, col) for mid, col, is_tip in self.targets if "palm" in TARGETS[col]]
+        palms = [(mid, col) for mid, col, is_tip in self.targets if "palm" in self.columns[col]]
         for i in range(c.slide_frames):
             a = (i + 1) / c.slide_frames
             self.set_targets(t)
@@ -267,9 +272,10 @@ class _Solver:
 
 
 def _track(m: mujoco.MjModel, ref: np.ndarray, names: list[str], sides, cfg, fps: float,
-           seed: int, approach: bool, log) -> tuple[np.ndarray, list[float]]:
-    """One IK run over the clip: (T, nq) qpos and the per-frame mean fingertip error."""
-    sol = _Solver(m, ref, names, sides, np.random.default_rng(seed), cfg, fps)
+           seed: int, approach: bool, log, columns: list[str] | None = None,
+           objects: list[str] | None = None) -> tuple[np.ndarray, list[float]]:
+    """One IK run over the clip: (T, nq) qpos and the per-frame mean fingertip error (columns, objects: _Solver)."""
+    sol = _Solver(m, ref, names, sides, np.random.default_rng(seed), cfg, fps, columns, objects)
     sol.place_objects(0)
     if approach:
         err0, frac = sol.approach(0)

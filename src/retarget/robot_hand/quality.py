@@ -3,6 +3,7 @@ from __future__ import annotations
 import mujoco
 import numpy as np
 
+from common.robot_naming import palm_body as _palm_body
 from retarget.human_demo import clips as C
 from retarget.robot_hand import scene as S
 from retarget.robot_hand.ik import TIPS
@@ -36,7 +37,7 @@ def flags(clip: dict, robot: str, pool, cfg, fps: float) -> dict:
     tip_sites = {s: [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, f"{s}_{t}") for t in TIPS] for s in sides}
     mano_tips = {s: C.tips(clip, s) for s in sides}
 
-    palm_body = {s: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, f"{s[0].upper()}_forearm_rot_y_link") for s in sides}
+    palm_body = {s: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, _palm_body(s)) for s in sides}
     palm = {s: np.zeros((T, 3)) for s in sides}
     tip_err, below_out, desk_pen, obj_pen = [], np.zeros(T), np.zeros(T), np.zeros(T)
     for t in range(T):

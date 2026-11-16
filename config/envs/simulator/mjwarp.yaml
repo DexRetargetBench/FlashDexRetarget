@@ -1,0 +1,10 @@
+# @package _global_
+# MuJoCo-Warp on each task's sealed scene.xml: the native 240 Hz step (decimation 4 -> 60 Hz control);
+# every other physical parameter comes from the task model.
+sim:
+  backend: mjwarp
+  dt: 0.0041666667
+  robot_gravcomp: null   # the task model's body gravcomp
+  mjwarp:
+    nconmax: 384         # contacts per world (pooled over the task's worlds)
+    njmax: 1536          # constraint rows per world

@@ -8,6 +8,8 @@ import numpy as np
 import torch
 from mjlab.managers import CommandTerm
 
+from common.robot_naming import wrist_joints
+
 from .monitor.debug_vis import DebugVisMixin
 from .monitor.metrics import MetricsMixin
 from .objects.assist import ObjectAssistMixin
@@ -68,10 +70,7 @@ class MotionTrackingCommandBase(
         # World-aligned x/y wrist slides per side (static-offset co-shift).
         self._wrist_xy_ids: dict[str, torch.Tensor] = {}
         for side in self.motion_lib.hand_sides:
-            pre = "R" if side == "right" else "L"
-            self._wrist_xy_ids[side] = _to_ids(
-                [f"{pre}_forearm_pos_x_joint", f"{pre}_forearm_pos_y_joint"]
-            )
+            self._wrist_xy_ids[side] = _to_ids(list(wrist_joints(side)[:2]))
 
     def _init_robot_body_ids(self, cfg: MotionTrackingCommandCfg) -> None:
         all_body_mano = cfg.body_mapping["all"]

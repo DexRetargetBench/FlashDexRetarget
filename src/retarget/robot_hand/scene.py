@@ -5,6 +5,8 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
+from common.robot_naming import is_wrist_joint
+
 
 def robot_xml(robot: str, sides: tuple[str, ...]) -> Path:
     name = "bimanual.xml" if len(sides) == 2 else f"{sides[0]}.xml"
@@ -27,7 +29,7 @@ def _ik_dynamics(spec: mujoco.MjSpec, cfg) -> None:
     mujoco.mj_fullM(model, data, M)
     for a, act in enumerate(spec.actuators):
         jid = model.actuator_trnid[a, 0]
-        kp = cfg.kp_wrist if "forearm" in model.joint(jid).name else cfg.kp_finger
+        kp = cfg.kp_wrist if is_wrist_joint(model.joint(jid).name) else cfg.kp_finger
         kv = 2.0 * np.sqrt(kp * M[model.jnt_dofadr[jid], model.jnt_dofadr[jid]])
         act.gainprm[0] = kp
         act.biasprm[0], act.biasprm[1], act.biasprm[2] = 0.0, -kp, -kv
