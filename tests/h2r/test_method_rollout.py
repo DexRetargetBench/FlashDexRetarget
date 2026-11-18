@@ -71,6 +71,18 @@ def test_states_are_mapped_by_name_and_written_as_a_package(tmp_path):
     np.testing.assert_array_equal(states["object_root_poses"], qpos[:, None, :7])
     np.testing.assert_array_equal(states["object_q"], qpos[:, [7]])
 
+    # A world that diverges ends at its last finite state and fails; its undefined metrics are dropped.
+    diverged = qpos.copy()
+    diverged[3:, 9] = np.nan
+    cut = method_rollout.episode(diverged, {"success": True, "reason": None, "ended_at_s": None,
+                                            "metrics": {"object_error_m": float("nan")}},
+                                 method_rollout.state_columns(model, task), 1 / 240)
+    assert len(cut["states"]["time_s"]) == 3 and cut["verdict"]["ended_at_s"] == pytest.approx(2 / 240)
+    assert cut["verdict"]["success"] is False and cut["verdict"]["metrics"] == {"object_error_m": None}
+    whole = method_rollout.episode(qpos, {"success": True, "reason": None, "ended_at_s": None, "metrics": {}},
+                                   method_rollout.state_columns(model, task), 1 / 240)
+    assert len(whole["states"]["time_s"]) == 5 and whole["verdict"]["success"] is True
+
     verdict = {"success": True, "reason": None, "ended_at_s": None, "metrics": {"object_error_m": 0.01}}
     package = write_method_rollout(
         tmp_path / "rollout", task, method="flashdexretarget", controller={"sha256": "0"}, training_seed=42,

@@ -118,6 +118,18 @@ def package_states(qpos: np.ndarray, columns: dict, physics_dt: float) -> dict:
             "object_root_poses": qpos[:, roots], "object_q": qpos[:, columns["object_q"]]}
 
 
+def episode(qpos: np.ndarray, verdict: dict, columns: dict, physics_dt: float) -> dict:
+    """One world as a package episode. A world whose simulation diverged ends at its last finite state and
+    fails, whatever the native rule made of its errors."""
+    finite = np.isfinite(qpos).all(axis=1)
+    if not finite.all():
+        qpos = qpos[:int(finite.argmin())]
+        verdict = {**verdict, "success": False, "reason": "the simulation state became non-finite",
+                   "ended_at_s": (len(qpos) - 1) * physics_dt}
+    metrics = {name: value if np.isfinite(value) else None for name, value in verdict["metrics"].items()}
+    return {"states": package_states(qpos, columns, physics_dt), "verdict": {**verdict, "metrics": metrics}}
+
+
 # ── the training simulation ──────────────────────────────────────────────────────────────────────
 
 
@@ -199,7 +211,7 @@ def verdicts(perf) -> list[dict]:
     position = (state[0]["metric_sums"]["error_obj_trans"] / count).amax(dim=1)
     rotation = torch.rad2deg(state[0]["metric_sums"]["error_obj_rot"] / count).amax(dim=1)
     return [{"success": ok, "reason": None if ok else f"mean object error {100 * p:.1f} cm, {r:.1f} deg",
-             "ended_at_s": None,  # the native evaluation has no terminations: every world runs to the end
+             "ended_at_s": None,  # the native evaluation has no terminations (a diverged world: see episode)
              "metrics": {"object_error_m": p, "object_error_deg": r}}
             for ok, p, r in zip(passed.tolist(), position.tolist(), rotation.tolist())]
 
@@ -278,8 +290,7 @@ def export(deployment: str, run: Path, task_path: Path, output: Path, device: st
                    "control_dt_s": control_dt, "device": torch.cuda.get_device_name(device),
                    "deterministic": False},
         conditions=CONDITIONS, criteria=criteria,
-        episodes=[{"states": package_states(q, columns, physics_dt), "verdict": verdict}
-                  for q, verdict in zip(qpos, verdicts(perf))])
+        episodes=[episode(q, verdict, columns, physics_dt) for q, verdict in zip(qpos, verdicts(perf))])
 
 
 def main(argv=None) -> None:

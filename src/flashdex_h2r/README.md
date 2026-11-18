@@ -47,4 +47,4 @@ client's initial pose, every object at the task's start state and all velocities
 because MJWarp is not bitwise reproducible; the state after every physics step is recorded, mapped to the
 task's joints and objects by name. Each world's verdict is the native pass rule (object error averaged over
 the control steps after the first 15, at most 3 cm and 30 deg for each hand); an archived rollout replayed
-from rest may fail it.
+from rest may fail it. A world whose simulation diverges ends at its last finite state and fails.
