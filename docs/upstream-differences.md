@@ -106,4 +106,23 @@ H2R 直接调用原生 `_ik_model`、`_track`、`best_run`、`_ik_dynamics`；�
 - TACO `seq_20231002_063` 上，原生导入 + 原生 Sharpa IK 的指尖误差为 130.8 mm（被标记）；本适配约 20 mm。两者的机器人模型、世界坐标和物体几何不同，只说明 IK 链路可用。
 - 3M 步调试策略在 TACO、ARCTIC box、OakInk2 夹子三个任务上，经 bench MuJoCo `sim` 走通闭环与回放两种方式；回放命令连续、落在控制网格上，初态与归档一致。调试 checkpoint 不代表方法成绩。
 
+## 方法内 rollout 的导出
+
+bench 在独立评估之外，还报告方法在自己的仿真里的表现（`method-sim`，自报）。`flashdex_h2r.method_rollout` 对两种部署各导出一个 task 的 rollout：
+
+```bash
+python -m flashdex_h2r.method_rollout --deployment policy|replay --run RUN --task TASK --output PACKAGE
+```
+
+| 项目 | 原生评估 | 导出的 rollout |
+| --- | --- | --- |
+| 仿真 | 训练环境（MJWarp，240 Hz × 4） | 相同：按训练 run 的 `resolved_config.yaml` 只为该 task 建 10 个 world（MJWarp 不逐位可复现） |
+| 部署产物 | 当时的策略 | `policy`：最终 checkpoint 的确定性动作，观测为训练环境的原生观测；`replay`：归档 rollout 的逐步关节目标。方法身份、controller 记录与初始姿态同对应评估客户端的 start |
+| 初态 | 参考第 0 帧，带参考速度 | 评估初态：客户端提出的机器人姿态、task 的物体首帧状态、全部速度为零，按名称写入；没有 warm-up |
+| 辅助与随机 | 无物体辅助、无终止、无课程、无噪声 | 相同；结束时核对没有施加外力 |
+| 记录 | 每个控制步 | 每个物理步后的广义坐标，按名称映射到 task 的关节、物体根与物体关节 |
+| 判定 | 物体误差的时间平均（前 15 个控制步不计）不超过 3 cm／30° | 相同的 `TrackingPerformance`，逐 world 给出 |
+
+成功归档产生于带参考速度的原生评估，从静止开始回放时可能不再通过原生判定，这是如实结果，判定标准的说明里写明了这一差别。导出只读取训练产物，不改变训练、评估客户端和已有 checkpoint 的格式。包由 bench 的 `import-method-rollout` 导入并用共同指标计分。
+
 正式运行与评估范围见 h2r_bench 的方法页。
