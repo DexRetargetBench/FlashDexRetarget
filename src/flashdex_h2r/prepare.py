@@ -28,7 +28,7 @@ from omegaconf import OmegaConf  # noqa: E402
 
 from flashdex_h2r import inputs as I  # noqa: E402
 from flashdex_h2r import robot as R  # noqa: E402
-from flashdex_h2r.h2r_io import load_task  # noqa: E402
+from h2r_io import load_task  # noqa: E402
 from flashdex_h2r.ik import build_ik_spec, quality, run_attempts, target_names  # noqa: E402
 
 FORMAT = "flashdex-h2r-prepared-v1"

@@ -20,8 +20,8 @@ import torch
 from omegaconf import OmegaConf
 
 from flashdex_h2r import method_rollout
-from flashdex_h2r.h2r_io import load_task
-from flashdex_h2r.h2r_io.method_rollout import CONDITIONS, load_method_rollout, write_method_rollout
+from h2r_io import load_task
+from h2r_io.method_rollout import CONDITIONS, load_method_rollout, write_method_rollout
 from flashdex_h2r.robot import within_joint_range
 
 RUN = os.environ.get("FDR_H2R_RUN")

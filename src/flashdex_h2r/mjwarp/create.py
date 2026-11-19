@@ -24,7 +24,7 @@ from simulator.isaacsim.sensors import (
 )
 
 from .. import robot as R
-from ..h2r_io import load_robot, load_task
+from h2r_io import load_robot, load_task
 from .sim import MultiSim, TaskModel
 from .views import BodySet, ContactLinks, LinkBank, ObjectView, RobotView, SceneAdapter, SimAdapter
 

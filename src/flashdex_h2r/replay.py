@@ -60,7 +60,7 @@ class Replay:
         self.trace: list[dict] = []
 
     def start_request(self, hello: dict) -> dict:
-        from flashdex_h2r.h2r_io import client
+        from h2r_io import client
 
         training, case, path = find_archive(self.run, hello["task_id"])
         if path is None:

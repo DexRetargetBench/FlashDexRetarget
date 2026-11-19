@@ -22,13 +22,12 @@ from pathlib import Path
 
 import mujoco
 import numpy as np
+from h2r_io import mano as h2r_mano
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
 from retarget.human_demo import clips as C
 from retarget.human_demo.sources.base import _resample
-
-from .h2r_io import mano as h2r_mano
 
 FPS = 60.0
 PAD_FRAMES = 3                                  # frames the native best_run smoothing drops

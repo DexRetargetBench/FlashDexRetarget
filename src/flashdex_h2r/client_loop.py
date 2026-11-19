@@ -7,7 +7,7 @@ import socket
 import time
 from pathlib import Path
 
-from .h2r_io import client
+from h2r_io import client
 
 
 def run(controller, socket_path: str, timeout_s: float, output: Path | None) -> dict:

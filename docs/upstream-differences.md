@@ -5,7 +5,7 @@
 | 对照对象 | 版本与范围 |
 | --- | --- |
 | original | `Holiday-Robot/FlashDexRetarget@6f95e133aa4b7ca6a784eac93725df3de4d41509`（remote `upstream`） |
-| H2R 兼容版 | `dex-synth/FlashDexRetarget` 的 `h2r-integration` 分支；H2R 代码在 `src/flashdex_h2r/`，配方标识 `flashdex-h2r-train-v1`，产物格式 `flashdex-h2r-prepared-v1`／`flashdex-h2r-group-v1`／`flashdex-h2r-training-v1` |
+| H2R 兼容版 | `dex-synth/FlashDexRetarget` 的 `main` 分支；H2R 代码在 `src/flashdex_h2r/`，配方标识 `flashdex-h2r-train-v1`，产物格式 `flashdex-h2r-prepared-v1`／`flashdex-h2r-group-v1`／`flashdex-h2r-training-v1` |
 | 共同评估 | `h2r_bench` 封存的 task 包与独立 physical rollout；bench 侧说明见 h2r_bench 的 `docs/methods/flashdexretarget.md` |
 
 选定的上游流水线是 `scripts/retarget/<dataset>.sh`（导入 → 物理 IK → 打包 `motion.pt`）→ `train.py`（Isaac Sim／PhysX 上的 FlashSAC）→ 原生评估与成功归档。
@@ -16,7 +16,7 @@ H2R 保留其 IK 配方、`motion.pt` 结构、FlashSAC 学习器与超参数、
 
 | 项目 | original | H2R 兼容版 |
 | --- | --- | --- |
-| 任务输入 | `import_human_demo.py` 从原始数据集（TACO、OakInk2、HOT3D）现拟合 MANO，经过滤器得到 clip | `flashdex_h2r.prepare --task` 经 bench 加载器副本 `flashdex_h2r/h2r_io/` 读取一个 task 目录，使用已解码的 MANO 关节、顶点与世界系腕部旋转；四个数据集同一路径，ARCTIC 也支持 |
+| 任务输入 | `import_human_demo.py` 从原始数据集（TACO、OakInk2、HOT3D）现拟合 MANO，经过滤器得到 clip | `flashdex_h2r.prepare --task` 经 bench 加载器 `h2r_io`（依赖包 `h2r-io`）读取一个 task 目录，使用已解码的 MANO 关节、顶点与世界系腕部旋转；四个数据集同一路径，ARCTIC 也支持 |
 | 每只手的物体 | 按数据集规则给每只手指派一个刚体（TACO 腕心、OakInk2 接触计数、HOT3D 单物体） | 先用相同的原生规则指派（ARCTIC 按单物体规则），再扩展为一组 body：铰接物体的全部部件，以及被手中物体带动、却没有手负责的物体（OakInk2 夹子任务）。扩展后分成两个集合：运动集合（点云、奖励、辅助、成功判据）与接触集合（SDF、指尖距离、接触），被带动的物体不进入接触集合 |
 | 机器人 | 自带 `assets/robot/sharpa/bimanual.xml` | bench 的 Sharpa Wave 机器人包（`sharpa_wave-left-right`）；`flashdex_h2r.robot` 在私有副本中按 body 注入原生的掌心、指尖、接触站点，并按原生命名规则重命名碰撞几何 |
 | 机器人命名 | 腕部关节（`R_forearm_*`）和掌心 body 名写死在 IK、质量判据与 command 中 | 新增 `common/robot_naming.py`，默认值仍是原生名称；H2R 安装 bench 机器人的腕部关节与掌心 body。改动只涉及名称查找 |
@@ -26,7 +26,7 @@ H2R 保留其 IK 配方、`motion.pt` 结构、FlashSAC 学习器与超参数、
 | 物理后端 | `simulator/isaacsim`（PhysX） | `flashdex_h2r/mjwarp`：每个 task 一个 MJWarp 模型（来自 task 的 `scene.xml`），按 CUDA graph 推进；环境按 clip 帧数分到各 task。原生 Isaac 适配层的 env、command、sensor adapter 与 per-env-object 分配照常复用 |
 | 部署 | 无评估客户端，只有仿真内的原生评估 | `flashdex_h2r.evaluate`：不创建物理，用评估帧（关节、物体 body、接触记录）驱动同一组 views 和 managers，输出解码、滤波后的具名关节目标。`flashdex_h2r.replay`：不读观测，提交成功归档中逐步记录的关节目标 |
 | 成功归档 | `RolloutRecord` 保存关节、动作、根部与物体位姿 | `H2RRolloutRecord` 在此基础上增加 reset 时的关节状态和逐步实际施加的关节位置目标，供回放使用；归档的选取规则不变 |
-| 环境 | `requirements/isaac_cu128.txt`（Isaac Sim／Lab） | `requirements/h2r.lock`：Torch 2.9.0、MuJoCo 3.11.0、mujoco-warp 3.11.0、Warp 1.16.0；SciPy、trimesh、fast_simplification 固定为原生版本。原生导入的对照环境另见 `requirements/h2r-native-import.txt` |
+| 环境 | `requirements/isaac_cu128.txt`（Isaac Sim／Lab） | `requirements/h2r.lock`：Torch 2.9.0、MuJoCo 3.11.0、mujoco-warp 3.11.0、Warp 1.16.0；SciPy、trimesh、fast_simplification 固定为原生版本；bench 加载器 `h2r-io` 固定为 h2r_bench 的 tag `h2r-io-v1`。原生导入的对照环境另见 `requirements/h2r-native-import.txt` |
 
 控制器不能提交物体状态、辅助力、reset 或提前终止。训练 seed（42）与评估 seed 分开；同一 task 的 `sim`、`sim-dr` 使用同一 checkpoint 或归档。
 方法私有仿真中的状态只用于训练和诊断，实际成绩来自 bench 的 physical rollout。

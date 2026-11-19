@@ -38,8 +38,8 @@ from omegaconf import OmegaConf, open_dict  # noqa: E402
 
 from flashdex_h2r import controller as closed_loop  # noqa: E402
 from flashdex_h2r import replay as open_loop  # noqa: E402
-from flashdex_h2r.h2r_io import load_task  # noqa: E402
-from flashdex_h2r.h2r_io.method_rollout import state_names, write_method_rollout  # noqa: E402
+from h2r_io import load_task  # noqa: E402
+from h2r_io.method_rollout import state_names, write_method_rollout  # noqa: E402
 from flashdex_h2r.robot import within_joint_range  # noqa: E402
 
 WORLDS = 10

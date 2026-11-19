@@ -120,7 +120,7 @@ class Controller:
         self.joint_cols = [robot.joint_names.index(n) for n in hello["joint_names"]]
 
     def start_request(self, hello: dict) -> dict:
-        from .h2r_io import client
+        from h2r_io import client
 
         case = self._check(hello)
         self.ticks = client.control_ticks(hello, self.control_dt)

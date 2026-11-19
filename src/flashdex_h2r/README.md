@@ -7,7 +7,6 @@ What differs from upstream and what is kept is listed in [docs/upstream-differen
 
 | Module | Role |
 | --- | --- |
-| `h2r_io/` | the benchmark's task loader (exported copy, `SOURCE.json` records its commit) |
 | `robot` | benchmark Sharpa Wave robot with the native names, sites and contact links |
 | `inputs`, `ik`, `prepare` | per task: MANO reference, native object assignment extended to body sets, native MuJoCo physics IK (6 attempts) -> `prepared/` |
 | `pack` | one dataset's prepared tasks -> native `motion.pt` + per-body references, meshes, SDF grids (`group.json`) |
@@ -18,7 +17,8 @@ What differs from upstream and what is kept is listed in [docs/upstream-differen
 | `method_rollout` | either deployment rolled out in the training simulation, exported as the benchmark's method rollout (`method-sim`) |
 
 Configuration: `config/envs/robot/sharpa_h2r.yaml`, `config/envs/simulator/mjwarp.yaml`, `config/h2r/default.yaml`
-on top of the native `config/flashdexretarget.yaml`. Environment: `requirements/h2r.lock`.
+on top of the native `config/flashdexretarget.yaml`. Environment: `requirements/h2r.lock`; tasks are read by the benchmark's loader
+`h2r_io` from the package `h2r-io`, pinned there to the h2r_bench tag `h2r-io-v1`.
 
 Tests (CUDA, a packed group; `FDR_H2R_RUN` adds the deployment and method rollout tests; the name mapping
 and package tests of the method rollout run without either):

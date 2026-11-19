@@ -313,7 +313,7 @@ def test_deployment_reproduces_the_training_policy_step_by_step(group, slot, tmp
     from agents import build_agent
     from envs.vec_env import FlatObsVecEnv
     from flashdex_h2r.controller import Controller
-    from flashdex_h2r.h2r_io import load_task
+    from h2r_io import load_task
     from flashdex_h2r.mjwarp.create import build_managers, build_scene
     from omegaconf import OmegaConf, open_dict
     from simulator.isaacsim.env import IsaacEnvCfg, IsaacManagerBasedRlEnv

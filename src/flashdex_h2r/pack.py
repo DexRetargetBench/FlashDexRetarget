@@ -33,10 +33,10 @@ if str(SRC) not in sys.path:
 import mujoco  # noqa: E402
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
+from h2r_io import load_robot  # noqa: E402
 from omegaconf import OmegaConf  # noqa: E402
 
 from flashdex_h2r import robot as R  # noqa: E402
-from flashdex_h2r.h2r_io import load_robot  # noqa: E402
 from flashdex_h2r.prepare import load_prepared, sha256  # noqa: E402
 from retarget.build_motion_pt import angular_velocity, build, velocity  # noqa: E402
 from retarget.human_demo import clips as C  # noqa: E402
