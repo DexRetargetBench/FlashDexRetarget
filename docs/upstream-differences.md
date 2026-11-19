@@ -67,6 +67,7 @@ H2R 直接调用原生 `_ik_model`、`_track`、`best_run`、`_ik_dynamics`；�
 | 项目 | original | H2R 处理与原因 |
 | --- | --- | --- |
 | 训练预算 | `num_env_steps=500M` | 每组上限 400M（项目决定），仍保留全部通过即停 |
+| checkpoint 保留 | `runner.keep_last_checkpoint_only=true`，只留最新的 `step<N>/` | `false`：保留每 20M 步的 `step<N>/`（不含回放缓冲时每个约 1.3 GB，400M 约 26 GB），以便评估最终以外的 checkpoint；不影响训练过程 |
 | 回放缓冲位置 | `buffer_device_type: cuda` | `cpu`：使用锁页主机内存并映射给 GPU 直接读写（原生已有的开关）。5000 万行约 88 GB，放不进 80 GB 的 GPU |
 | 物理引擎 | PhysX（位置迭代 8），`friction=2.0` | MuJoCo-Warp，solver、cone、impratio、摩擦（2.0）、惯量、碰撞凸包全部取自 task 的 `scene.xml`；只把步长改为 240 Hz（task 名义步长为 300 Hz） |
 | 机器人执行器与重力补偿 | 原生 MJCF：腕部平移 `kp=350, kv=15`、旋转 `kp=60, kv=3`，力限 ±100，armature 0.1；训练中 `robot_gravcomp=0.0` | 取 bench 机器人包：腕部平移 `kp=300`、旋转 `kp=100`，`kv` 与 armature（1.0）由机器人包给定；手指 `kp`／`kv` 与原生相同，力限 ±0.638 改由关节 actuator-force 限位实现；机器人 body 的重力补偿取 task 的 gravcomp（1.0） |

@@ -16,6 +16,9 @@ terminations:
 runner:
   agent:
     buffer_device_type: cpu   # the 50M-row buffer (88 GB) does not fit an 80 GB GPU; native switch
+  # Keep every step<N>/ checkpoint (one per save_checkpoint_per_env_step, ~1.3 GB each without the replay
+  # buffer) so a checkpoint other than the last can be evaluated; native keeps only the newest.
+  keep_last_checkpoint_only: false
 
 logger:
   wandb:
