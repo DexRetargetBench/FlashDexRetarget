@@ -45,10 +45,16 @@ def contact_links(side: str) -> list[str]:
 
 
 def install_naming(semantics: dict) -> None:
-    """Wrist joints and palm bodies of the package's hands for the native retargeting and command code."""
+    """Wrist joints and palm bodies of the package's hands for the native retargeting and command code. The
+    native code takes the wrist as three translations then three rotations, so each arm must be exactly that."""
     hands = semantics["hands"]
+    units = dict(zip(semantics["joint_names"], semantics["joint_units"]))
+    for s, h in hands.items():
+        if [units[j] for j in h["arm_joints"]] != ["m"] * 3 + ["rad"] * 3:
+            raise ValueError(f"{s}: the native wrist needs an arm of three slide joints followed by three hinge "
+                             f"joints, got arm_joints {h['arm_joints']}")
     set_robot_naming(
-        {s: tuple(h["wrist_translation_joints"]) + tuple(h["wrist_rotation_joints"]) for s, h in hands.items()},
+        {s: tuple(h["arm_joints"]) for s, h in hands.items()},
         {s: h["wrist_body"] for s, h in hands.items()},
     )
 
