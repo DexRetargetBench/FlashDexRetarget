@@ -4,7 +4,11 @@ The common robot (a task's robot package) keeps its joints, actuators, bodies an
 gets the native tracking/contact sites of assets/robot/sharpa/bimanual.xml (same parent bodies: the finger
 bodies are identical, the native palm body R/L_forearm_rot_y_link is the common <side>_hand_C_MC) and its
 collision geoms named by their native role (collision_hand_<side>_<part>_<k>), so the native IK, quality
-checks and contact links find them. Wrist joint and palm body names come from the package semantics.
+checks and contact links find them.
+
+Each wrist of the common robot is a free joint driven by a pose servo. The method works in six wrist
+coordinates (flashdex_h2r.wrist); wrist_chain_spec replaces the free joints by a six-joint chain with those
+names for the private models that need joints (the IK, the forward kinematics of a reference).
 """
 
 from __future__ import annotations
@@ -17,12 +21,14 @@ import numpy as np
 
 from common.robot_naming import set_robot_naming
 
+from . import wrist as W
+
 REPO = Path(__file__).resolve().parents[2]
 NATIVE_MJCF = REPO / "assets" / "robot" / "sharpa" / "bimanual.xml"
 SIDES = ("right", "left")
 FINGERS = ("thumb", "index", "middle", "ring", "pinky")
 NATIVE_PALM = {"R_forearm_rot_y_link": "right_hand_C_MC", "L_forearm_rot_y_link": "left_hand_C_MC"}
-ROBOT_NAME = "sharpa_wave"
+ROBOT_NAME = "vw_free_sharpa_wave"
 
 # Native role of each collision body (sharpa_bimanual.yaml collisions, by parent body); elastomer pads are "tip".
 _ROLE = {"hand_C_MC": "palm_0", "thumb_MC": "thumb_2", "thumb_PP": "thumb_1", "thumb_DP": "thumb_0",
@@ -45,12 +51,16 @@ def contact_links(side: str) -> list[str]:
 
 
 def install_naming(semantics: dict) -> None:
-    """Wrist joints and palm bodies of the package's hands for the native retargeting and command code."""
+    """The six wrist coordinates and the palm body of each hand for the native retargeting and command code,
+    after checking that the package's hands have the free pose-servoed wrist this adaptation expects."""
     hands = semantics["hands"]
-    set_robot_naming(
-        {s: tuple(h["wrist_translation_joints"]) + tuple(h["wrist_rotation_joints"]) for s, h in hands.items()},
-        {s: h["wrist_body"] for s, h in hands.items()},
-    )
+    for s, h in hands.items():
+        if h["arm"] != {"joints": [W.free_joint(s)], "control": "pose"} or h["wrist_body"] != palm_body(s):
+            raise ValueError(f"{s} hand: expected the free wrist {W.free_joint(s)} under pose control, "
+                             f"wrist body {palm_body(s)}")
+        if semantics["pose_servos"][W.free_joint(s)]["body"] != W.carriage(s):
+            raise ValueError(f"{s} hand: the pose servo does not act on {W.carriage(s)}")
+    set_robot_naming({s: W.joint_names(s) for s in hands}, {s: palm_body(s) for s in hands})
 
 
 @functools.cache
@@ -123,18 +133,52 @@ def robot_spec(mjcf: str | Path, *, sites: bool = True, rename_collisions: bool 
     return spec
 
 
+def rest_position(spec_or_model, side: str) -> np.ndarray:
+    """p0: the wrist carriage's rest position, the origin of the translation coordinates."""
+    if isinstance(spec_or_model, mujoco.MjSpec):
+        return np.asarray(spec_or_model.body(W.carriage(side)).pos, dtype=np.float64).copy()
+    return spec_or_model.body(W.carriage(side)).pos.astype(np.float64).copy()
+
+
+def wrist_chain_spec(spec: mujoco.MjSpec, bases: dict[str, np.ndarray] | None = None) -> mujoco.MjSpec:
+    """spec with each free wrist replaced (in place) by the six coordinate joints of flashdex_h2r.wrist:
+    slides along the world axes, then hinges about the axes of base @ Rx @ Ry @ Rz. The carriage keeps its rest
+    position and is turned to the base rotation B (default identity); the slide axes are B's rows, so they
+    act along the world axes. Limits are those of the package's URDF chain."""
+    bases = bases or {}
+    for side in SIDES:
+        body = spec.body(W.carriage(side))
+        if body is None:
+            continue
+        free = spec.joint(W.free_joint(side))
+        spec.delete(free)
+        base = np.asarray(bases.get(side, np.eye(3)), dtype=np.float64)
+        body.quat = W.np_matrix_to_quat(base).tolist()
+        for i, name in enumerate(W.joint_names(side)):
+            hinge = i >= 3
+            axis = np.eye(3)[i % 3] if hinge else base[i]
+            lim = W.ROTATION_LIMIT if hinge else W.TRANSLATION_LIMIT
+            body.add_joint(name=name, type=mujoco.mjtJoint.mjJNT_HINGE if hinge else mujoco.mjtJoint.mjJNT_SLIDE,
+                           axis=axis.tolist(), range=[-lim, lim], limited=mujoco.mjtLimited.mjLIMITED_TRUE)
+    return spec
+
+
 def joint_order(m: mujoco.MjModel, names) -> np.ndarray:
     return np.array([mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, n) for n in names])
 
 
-def within_joint_range(pose: dict[str, float], scene_xml: str | Path) -> dict[str, float]:
-    """An initial pose with every limited joint clipped to its range in the task scene. The IK reference (and a
-    simulated rollout state) can sit marginally beyond a limit, e.g. 3e-4 rad past a finger PIP stop, which the
-    benchmark rejects as an initial pose; the policy's own targets are clipped to the same limits."""
+def within_joint_range(pose: dict, scene_xml: str | Path) -> dict:
+    """An initial pose with every limited scalar joint clipped to its range in the task scene (a free wrist's
+    7-number pose passes unchanged). The IK reference (and a simulated rollout state) can sit marginally beyond
+    a limit, e.g. 3e-4 rad past a finger PIP stop, which the benchmark rejects as an initial pose; the policy's
+    own targets are clipped to the same limits."""
     m = mujoco.MjModel.from_xml_path(str(scene_xml))
     out = {}
     for name, value in pose.items():
         j = m.joint(name).id
+        if m.jnt_type[j] == mujoco.mjtJoint.mjJNT_FREE:
+            out[name] = [float(v) for v in value]
+            continue
         lo, hi = m.jnt_range[j]
         out[name] = float(np.clip(value, lo, hi)) if m.jnt_limited[j] else float(value)
     return out
