@@ -6,9 +6,9 @@ copies of the first frame lead the clip so that, after the native IK smoothing d
 the method's reference is common time k / 60 s.
 
 Objects: each hand gets one interaction object by the native rule of the task's dataset (TACO: wrist-centre
-assignment, OakInk2: MANO-link contact counts, HOT3D: the single object, ARCTIC: the single articulated
-object). Its parts form the hand's contact set; the part with the most link contacts is the primary part (its
-pose drives the native per-hand object terms). An object no hand holds but that one hand's object touches most
+assignment, OakInk2: MANO-link contact counts, HOT3D, ARCTIC and DexterHand: the single object).
+Its parts form the hand's contact set; the part with the most link contacts is the primary part (its pose
+drives the native per-hand object terms). An object no hand holds but that one hand's object touches most
 joins that hand's motion set (§4.10 of the integration plan); the rest stay passive.
 """
 
@@ -36,7 +36,7 @@ MANO_TIP_VERTEX = {                             # config/retarget/import_human_d
     "left": {"thumb": 745, "index": 317, "middle": 445, "ring": 556, "pinky": 673},
 }
 CONTACT_M = 0.01                                # config/retarget/source/oakink2.yaml contact
-NATIVE_RULE = {"taco": "taco", "oakink2": "oakink2", "hot3d": "single", "arctic": "single"}
+NATIVE_RULE = {"taco": "taco", "oakink2": "oakink2", "hot3d": "single", "arctic": "single", "dexterhand": "single"}
 
 
 # ── geometry of the task model ───────────────────────────────────────────────────────────────────

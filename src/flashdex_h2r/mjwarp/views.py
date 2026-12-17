@@ -1,8 +1,8 @@
 """mjlab-shaped views over MultiSim: the surface simulator/isaacsim/{entity,scene,sim,sensors}.py give the
 native env code, with the same conventions (wxyz, world frame, link-origin linear velocity, wrench at the COM).
 
-Environments are contiguous per task. A task without a left hand (the §4.11 placeholder) reads the left
-joints and bodies as the constant parked pose of the group's two-handed robot model.
+Environments are contiguous per task. A single-hand task reads the absent hand's joints and bodies
+at the constant parked pose of the group's two-handed robot model.
 """
 
 from __future__ import annotations
@@ -64,8 +64,8 @@ class RobotView:
 
     is_fixed_base = True
 
-    def __init__(self, sim: MultiSim, robot_model: mujoco.MjModel, spec_fn, task_models, parked: dict[str, float],
-                 clock: _FreshnessClock) -> None:
+    def __init__(self, sim: MultiSim, robot_model: mujoco.MjModel, spec_fn, task_models, task_hands,
+                 parked: dict[str, float], clock: _FreshnessClock) -> None:
         dev = sim.device
         self.sim, self.device, self._clock = sim, dev, clock
         self._cache = _Cached(clock)
@@ -87,7 +87,7 @@ class RobotView:
         self._target = torch.zeros(B, J, device=dev)
         self._default_q = torch.zeros(B, J, device=dev)
 
-        # parked pose (placeholder left hand) and its forward kinematics in entity body order
+        # Placeholder joint values and their forward kinematics in entity body order.
         d = mujoco.MjData(m)
         park = np.zeros(J)
         for j, n in enumerate(self.joint_names):
@@ -102,14 +102,14 @@ class RobotView:
 
         # per task: qpos / dof / actuator address of every joint, body id of every entity body (-1: parked)
         self._qadr, self._dadr, self._act, self._jmiss, self._bid, self._bmiss = [], [], [], [], [], []
-        for tm in task_models:
+        for tm, hands in zip(task_models, task_hands, strict=True):
             jm = tm.mjm
             act_of = {int(jm.actuator_trnid[a, 0]): a for a in range(jm.nu)
                       if jm.actuator_trntype[a] == mujoco.mjtTrn.mjTRN_JOINT}
             qadr, dadr, act, miss = [], [], [], []
             for n in self.joint_names:
                 j = tm.joint.get(n, -1)
-                if j < 0 and n not in parked:
+                if j < 0 and (n.partition("_")[0] in hands or n not in parked):
                     raise ValueError(f"{tm.name}: robot joint {n} missing and not parked")
                 qadr.append(jm.jnt_qposadr[j] if j >= 0 else 0)
                 dadr.append(jm.jnt_dofadr[j] if j >= 0 else 0)

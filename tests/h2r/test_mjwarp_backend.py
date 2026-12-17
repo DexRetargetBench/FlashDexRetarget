@@ -247,7 +247,7 @@ def test_reset_writes_every_object_joint_at_its_reference(scene, group):
 
 
 def test_placeholder_hand_stays_parked(scene, group):
-    scene, _ = scene
+    scene, packed = scene
     robot = scene.robot
     parked = [k for k, miss in enumerate(robot._has_jmiss) if miss]
     if not parked:
@@ -258,6 +258,20 @@ def test_placeholder_hand_stays_parked(scene, group):
     for k in parked:
         rows = slice(scene.multi.starts[k], scene.multi.starts[k] + scene.multi.sims[k].nworld)
         miss = robot._jmiss[k]
+        case = group["cases"][k]
+        active, = case["hand_sides"]
+        side = "right" if active == "left" else "left"
+        assert [n for n, absent in zip(robot.joint_names, miss.tolist()) if absent] == [
+            n for n in robot.joint_names if n.startswith(f"{side}_")]
+        start = int(packed["length_starts"][k])
+        end = start + int(packed["motion_num_frames"][k])
+        ref = packed["joint_pos"][start:end, miss.cpu()]
+        torch.testing.assert_close(ref, robot._park_q[miss].cpu().expand_as(ref))
+        wrist = robot.site_names.index(f"{side}_palm")
+        wrist_ref = packed[f"mano_{side}_wrist_pos"][start:end]
+        wrist_pos = robot.data.site_pos_w[scene.multi.starts[k], wrist].cpu()
+        torch.testing.assert_close(wrist_ref, wrist_pos.expand_as(wrist_ref))
+        assert case["bodies"][side] == case["bodies"][active]
         torch.testing.assert_close(robot.data.joint_pos_target[rows][:, miss], robot._park_q[miss].expand(
             scene.multi.sims[k].nworld, -1))
         torch.testing.assert_close(q[rows][:, miss], robot._park_q[miss].expand(scene.multi.sims[k].nworld, -1))
@@ -330,6 +344,7 @@ def test_deployment_reproduces_the_training_policy_step_by_step(group, slot, tmp
     from envs.vec_env import FlatObsVecEnv
     from flashdex_h2r.controller import Controller
     from h2r_io import load_task
+    from h2r_io.method_rollout import state_names
     from flashdex_h2r.mjwarp.create import build_managers, build_scene
     from omegaconf import OmegaConf, open_dict
     from simulator.isaacsim.env import IsaacEnvCfg, IsaacManagerBasedRlEnv
@@ -340,8 +355,7 @@ def test_deployment_reproduces_the_training_policy_step_by_step(group, slot, tmp
     case = group["cases"][slot]
     task = load_task(case["task_path"])
     B = 2
-    joint_names = [n for n in group["robot"]["joint_names"] if n not in group["robot"]["parked_left"]] \
-        if case.get("placeholder_left") else list(group["robot"]["joint_names"])
+    joint_names = state_names(task)["joint_names"]
     hello = {"type": "hello", "protocol": "h2r-evaluation-v2", "task_id": case["task_id"], "demo_id": case["demo_id"],
              "robot_id": case["robot_id"], "robot_name": "sharpa_wave", "dt_s": 1 / 240, "end_tick": 240,
              "joint_names": joint_names, "object": task.object_binding,

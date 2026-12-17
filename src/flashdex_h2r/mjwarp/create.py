@@ -112,7 +112,8 @@ def build_scene(cfg, group_dir: Path, device: str, num_envs: int | None = None, 
     sim = SimAdapter(multi)
     sim._clock, sim.scene = clock, scene
 
-    robot_view = RobotView(multi, robot_model, spec_fn, models, group["robot"]["parked_left"], clock)
+    parked = group["robot"]["parked_left"] | group["robot"].get("parked_right", {})
+    robot_view = RobotView(multi, robot_model, spec_fn, models, [c["hand_sides"] for c in cases_live], parked, clock)
     scene.robot = robot_view
     scene.entities[cfg.robot.entity_name] = robot_view
 

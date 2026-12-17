@@ -11,9 +11,9 @@ the clip) into DIR/motion.pt next to DIR/objects/<id>/visual.obj. H2R additions 
   reference pos / rotmat / vel / angvel, the per-clip body count and contact-set mask.
 - tips_distance_<side>: the native fingertip-to-object distance, taken over the hand's whole contact set.
 
-A task without a left hand gets the placeholder left hand of §4.11 (ROBOT_PACKAGE must have both hands): parked
+A single-hand task gets a placeholder on the missing side (ROBOT_PACKAGE must have both hands): parked
 at a fixed pose 2 m above the workspace, its MANO reference the forward kinematics of that pose, its object the
-right hand's. DIR/group.json indexes the cases, slots, task directories and the parked pose; the SDF grids of
+active hand's. DIR/group.json indexes the cases, slots, task directories and the parked poses; the SDF grids of
 every body mesh are baked into the native cache.
 """
 
@@ -47,27 +47,25 @@ PACK_CFG = OmegaConf.load(REPO / "config" / "retarget" / "kinematic_retargeting.
 BODY_MAPPING = [("thumb_MC", "thumb_proximal"), ("thumb_PP", "thumb_intermediate"), ("thumb_DP", "thumb_distal")] + [
     (f"{f}_{b}", f"{f}_{m}") for f in ("index", "middle", "ring", "pinky")
     for b, m in (("MCP_VL", "proximal"), ("MP", "intermediate"), ("DP", "distal"))]
-PARK = {"left_z_joint": 2.0}  # placeholder left hand: wrist raised 2 m, every other joint at 0
 
 
-def parked_pose(robot_spec: mujoco.MjSpec) -> tuple[dict[str, float], dict[str, np.ndarray]]:
-    """Joint values and the left hand's MANO-equivalent reference (palm site, mapped bodies, tracking tips)."""
-    m = robot_spec.compile()
+def parked_pose(m: mujoco.MjModel, side: str) -> tuple[dict[str, float], dict[str, np.ndarray]]:
+    """Park one wrist 2 m above the workspace and derive its MANO reference from forward kinematics."""
     d = mujoco.MjData(m)
     q = {}
     for j in range(m.njnt):
         name = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, j)
-        if name.startswith("left_"):
+        if name.startswith(f"{side}_"):
             lo, hi = m.jnt_range[j]
-            q[name] = float(np.clip(PARK.get(name, 0.0), lo, hi))
+            q[name] = float(np.clip(2.0 if name == f"{side}_z_joint" else 0.0, lo, hi))
             d.qpos[m.jnt_qposadr[j]] = q[name]
     mujoco.mj_kinematics(m, d)
-    palm = m.site("left_palm").id
+    palm = m.site(f"{side}_palm").id
     named = {}
     for body, mano in BODY_MAPPING:
-        named[mano] = d.xpos[m.body(f"left_{body}").id].copy()
+        named[mano] = d.xpos[m.body(f"{side}_{body}").id].copy()
     for f in R.FINGERS:
-        named[f"{f}_tip"] = d.site_xpos[m.site(f"track_hand_left_{f}_tip").id].copy()
+        named[f"{f}_tip"] = d.site_xpos[m.site(f"track_hand_{side}_{f}_tip").id].copy()
     ref = {"wrist_pos": d.site_xpos[palm].copy(), "wrist_rot": d.site_xmat[palm].reshape(3, 3).copy(),
            "joints": np.stack([named[n] for n in C.MANO_JOINT_NAMES])}
     return q, ref
@@ -86,7 +84,7 @@ def pack(prepared: list[Path], robot_pkg: Path, output: Path, workers: int) -> d
     rspec = R.robot_spec(robot.mjcf)
     rmodel = rspec.compile()
     joint_names = [mujoco.mj_id2name(rmodel, mujoco.mjtObj.mjOBJ_JOINT, j) for j in range(rmodel.njnt)]
-    park_q, park_ref = parked_pose(R.robot_spec(robot.mjcf))
+    parked = {s: parked_pose(rmodel, s) for s in R.SIDES}
 
     clips_dir = output / "clips"
     clips_dir.mkdir()
@@ -100,6 +98,8 @@ def pack(prepared: list[Path], robot_pkg: Path, output: Path, workers: int) -> d
         case_id = f"{man['dataset']}/{man['profile']}/{R.ROBOT_NAME}"
         key = f"{i:02d}__{_slug(case_id)}"
         sides = list(man["hand_sides"])
+        missing = next((s for s in R.SIDES if s not in sides), None)
+        park_q = parked[missing][0] if missing else {}
         T = int(man["frames"])
         out = {k: v for k, v in clip.items() if not k.startswith(("obj_", "object_", "qpos"))}
         # robot qpos in the group robot's joint order; joints the task lacks take the parked pose
@@ -113,34 +113,32 @@ def pack(prepared: list[Path], robot_pkg: Path, output: Path, workers: int) -> d
             else:
                 raise ValueError(f"{case_id}: joint {name} missing and not parked")
         out["qpos"] = qpos
-        for s in sides:
-            ids = [f"{key}__{p}" for p in clip[f"obj_{s}_bodies"].tolist()]
-            out[f"obj_{s}_pose"] = clip[f"obj_{s}_pose"]
-            out[f"obj_{s}_id"] = np.array(ids[0])
-        placeholder = "left" not in sides
-        if placeholder:
-            out["mano_left_wrist_pos"] = np.tile(park_ref["wrist_pos"], (T, 1)).astype(np.float32)
-            out["mano_left_wrist_rot"] = np.tile(park_ref["wrist_rot"], (T, 1, 1)).astype(np.float32)
-            out["mano_left_joints"] = np.tile(park_ref["joints"], (T, 1, 1)).astype(np.float32)
-            out["obj_left_pose"], out["obj_left_id"] = out["obj_right_pose"], out["obj_right_id"]
+        bodies = {}
+        for s in R.SIDES:
+            src = sides[0] if s == missing else s
+            parts = clip[f"obj_{src}_bodies"].tolist()
+            out[f"obj_{s}_pose"] = clip[f"obj_{src}_pose"]
+            out[f"obj_{s}_id"] = np.array(f"{key}__{parts[0]}")
+            bodies[s] = {"parts": parts, "mjcf": [man["objects"]["parts"][p] for p in parts],
+                         "contact": clip[f"obj_{src}_body_contact"].tolist()}
+        if missing:
+            for field, value in parked[missing][1].items():
+                out[f"mano_{missing}_{field}"] = np.broadcast_to(value, (T, *value.shape)).astype(np.float32)
         for p in sorted({p for o in man["objects"]["parts"] for p in [o]}):
             src = path / "objects" / p / "visual.obj"
             dst = output / "objects" / f"{key}__{p}" / "visual.obj"
             dst.parent.mkdir(parents=True)
             shutil.copy2(src, dst)
         np.savez(clips_dir / f"{key}.npz", **out)
-        body_sides = sides + (["left"] if placeholder else [])
         cases.append({
             "case_id": case_id, "key": key, "slot": i, "task_id": man["task_id"], "task_path": man["task_path"],
             "demo_id": man["demo_id"],
             "robot_id": man["robot_id"], "dataset": man["dataset"], "profile": man["profile"],
-            "hand_sides": sides, "placeholder_left": placeholder, "frames": T,
+            "hand_sides": sides, "placeholder_left": missing == "left", "placeholder_right": missing == "right",
+            "frames": T,
             "prepared": str(path), "prepared_sha256": sha256(path / "prepared.json"),
             "objects": man["objects"],
-            "bodies": {s: {"parts": clip[f"obj_{src_s}_bodies"].tolist(),
-                           "mjcf": [man["objects"]["parts"][p] for p in clip[f"obj_{src_s}_bodies"].tolist()],
-                           "contact": clip[f"obj_{src_s}_body_contact"].tolist()}
-                       for s, src_s in ((s, s if s in sides else "right") for s in body_sides)},
+            "bodies": bodies,
             "initial_robot": man["initial_robot"],
         })
 
@@ -160,7 +158,7 @@ def pack(prepared: list[Path], robot_pkg: Path, output: Path, workers: int) -> d
     group = {
         "format": FORMAT,
         "robot": {"package": str(robot_pkg.resolve()), "robot_id": robot.robot_id, "joint_names": joint_names,
-                  "parked_left": park_q},
+                  "parked_left": parked["left"][0], "parked_right": parked["right"][0]},
         "fps": fps, "max_bodies": pmax, "cases": cases,
         "files": {"motion.pt": sha256(output / "motion.pt")},
     }
@@ -181,7 +179,7 @@ def _augment(packed: dict, loaded, cases, pmax: int, output: Path, fps: float) -
         contact = np.zeros((len(cases), pmax), bool)
         tips = packed[f"tips_distance_{s}"].numpy().copy()
         for i, (path, man, clip) in enumerate(loaded):
-            src = s if s in man["hand_sides"] else "right"
+            src = s if s in man["hand_sides"] else man["hand_sides"][0]
             pose = clip[f"obj_{src}_body_pose"].astype(np.float64)  # (T, P, 4, 4)
             P = pose.shape[1]
             a, n = starts[i], lens[i]
