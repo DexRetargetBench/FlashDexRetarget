@@ -273,7 +273,7 @@ def export(deployment: str, run: Path, task_path: Path, output: Path, device: st
         else:
             target_step(env, targets[k])
         perf.on_step(env)
-    env.scene.multi.check_overflow("the method rollout")
+    env.scene.multi.check_overflow("the method rollout", warn_iteration_limit=True)
     if bool(sim.xfrc.any()):
         raise RuntimeError("an external wrench was applied during the rollout")
 

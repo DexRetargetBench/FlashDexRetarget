@@ -8,6 +8,7 @@ solver or the contacts, so contact data stay those of the last solve (the PhysX 
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 
 import mujoco
@@ -87,11 +88,16 @@ class TaskSim:
         """A full forward (collision and solve included), used once to initialise the worlds."""
         mjw.forward(self.m, self.d)
 
-    def check_overflow(self, phase: str) -> None:
+    def check_overflow(self, phase: str, *, warn_iteration_limit: bool = False) -> None:
         if not bool((self.overflow != 0).any()):
             return
         masks = self.overflow.cpu().to(torch.int64)
         flags = {f.name: int(((masks & int(f)) != 0).sum()) for f in OverflowType if bool((masks & int(f)).any())}
+        if warn_iteration_limit and "ITERATIONS" in flags:
+            logging.getLogger(__name__).warning("%s: MJWarp solver iteration limit reached during %s (worlds: %d)",
+                                                self.tm.name, phase, flags["ITERATIONS"])
+            if not (masks & ~int(OverflowType.ITERATIONS)).any():
+                return
         raise SimulationOverflow(f"{self.tm.name}: MJWarp overflow during {phase}: {flags}; contacts "
                                  f"{int(self.nacon.item())}/{self.naconmax}, njmax {self.njmax}")
 
@@ -179,6 +185,6 @@ class MultiSim:
             out.append((k, self.env_world[env_ids[pos]], pos))
         return out
 
-    def check_overflow(self, phase: str) -> None:
+    def check_overflow(self, phase: str, *, warn_iteration_limit: bool = False) -> None:
         for s in self.sims:
-            s.check_overflow(phase)
+            s.check_overflow(phase, warn_iteration_limit=warn_iteration_limit)

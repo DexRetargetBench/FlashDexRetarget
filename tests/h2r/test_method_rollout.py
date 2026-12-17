@@ -57,6 +57,22 @@ def _hello(task, case, worlds):
             "episodes": [{"episode_id": f"seed-{i}", "seed": i} for i in range(worlds)]}
 
 
+def test_rollout_iteration_limit_keeps_other_overflow_checks(caplog):
+    from mujoco_warp._src.types import OverflowType
+    from flashdex_h2r.mjwarp.sim import SimulationOverflow, TaskSim
+
+    sim = SimpleNamespace(tm=SimpleNamespace(name="case"), nacon=torch.tensor(0), naconmax=10, njmax=10,
+                          overflow=torch.tensor([0, int(OverflowType.ITERATIONS)]))
+    TaskSim.check_overflow(sim, "export", warn_iteration_limit=True)
+    assert "solver iteration limit reached during export (worlds: 1)" in caplog.text
+    with pytest.raises(SimulationOverflow, match="ITERATIONS"):
+        TaskSim.check_overflow(sim, "strict")
+    for flag in (OverflowType.NEFC, OverflowType.LS_ITERATIONS):
+        sim.overflow[1] = int(OverflowType.ITERATIONS | flag)
+        with pytest.raises(SimulationOverflow, match=flag.name):
+            TaskSim.check_overflow(sim, "export", warn_iteration_limit=True)
+
+
 def test_states_are_mapped_by_name_and_written_as_a_package(tmp_path):
     model, task = mujoco.MjModel.from_xml_string(SCENE), _task()
     start = method_rollout.initial_qpos(model, task, {"a": 0.1, "b": -0.4})
