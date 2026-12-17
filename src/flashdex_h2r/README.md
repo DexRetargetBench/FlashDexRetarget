@@ -1,30 +1,32 @@
 # flashdex_h2r: FlashDexRetarget on H2R benchmark tasks
 
-Runs the native FlashDexRetarget recipe on sealed `h2r-task-v1` task directories and serves the trained
-policy to the H2R evaluator (`h2r-evaluation-v2`). Usage, evaluation commands and the interpretation of
-results are documented on the benchmark side (`docs/methods/flashdexretarget.md` in h2r_bench).
-What differs from upstream and what is kept is listed in [docs/upstream-differences.md](../../docs/upstream-differences.md).
+Runs the native FlashDexRetarget recipe on sealed `h2r-task-v2` task directories (DexRetargetBench suite v0.4,
+robot `vw_free_sharpa_wave`) and serves the trained policy to the H2R evaluator (`h2r-evaluation-v2`).
+Usage: [docs/h2r-usage.md](../../docs/h2r-usage.md). What differs from upstream and what is kept:
+[docs/upstream-differences.md](../../docs/upstream-differences.md). The free wrist and the wrist coordinates
+the method keeps on top of it: [issue #1](https://github.com/dex-synth/FlashDexRetarget/issues/1).
 
 | Module | Role |
 | --- | --- |
-| `robot` | benchmark Sharpa Wave robot with the native names, sites and contact links |
-| `inputs`, `ik`, `prepare` | per task: MANO reference, native object assignment extended to body sets, native MuJoCo physics IK (6 attempts) -> `prepared/` |
-| `pack` | one dataset's prepared tasks -> native `motion.pt` + per-body references, meshes, SDF grids (`group.json`) |
-| `mjwarp/` | MuJoCo-Warp counterpart of the Isaac adapter: per-task models (`sim`), entity views and per-link contact forces (`views`), composite-object terms (`terms`), env assembly (`create`) |
+| `robot` | benchmark robot with the native names, sites and contact links; the method's wrist chain model |
+| `wrist` | six wrist coordinates per hand over the free wrist: pose and velocity conversions, unwrapping, base rotations |
+| `inputs`, `ik`, `prepare` | per task: MANO reference, native object assignment extended to body sets, native MuJoCo physics IK (6 attempts) on the wrist chain, wrist poses -> `prepared/` |
+| `pack` | one dataset's prepared tasks -> native `motion.pt` + per-body references, meshes, SDF grids, wrist bases (`group.json`) |
+| `mjwarp/` | MuJoCo-Warp counterpart of the Isaac adapter: per-task models and the pose servo (`sim`), entity views with the wrist coordinates and per-link contact forces (`views`), composite-object terms (`terms`), env assembly (`create`) |
 | `train` | the native FlashSAC runner on one group (native evaluation, success archive, stop when all solved) |
 | `frames`, `controller`, `evaluate` | closed-loop client: the training views and managers fed by evaluator frames |
 | `replay` | open-loop client: the native success archive's joint targets |
 | `method_rollout` | either deployment rolled out in the training simulation, exported as the benchmark's method rollout (`method-sim`) |
 
 Configuration: `config/envs/robot/sharpa_h2r.yaml`, `config/envs/simulator/mjwarp.yaml`, `config/h2r/default.yaml`
-on top of the native `config/flashdexretarget.yaml`. Environment: `requirements/h2r.lock`; tasks are read by the benchmark's loader
-`h2r_io` from the package `h2r-io`, pinned there to the h2r_bench tag `h2r-io-v1`.
+on top of the native `config/flashdexretarget.yaml`. Environment: `requirements/h2r.lock`; tasks are read by the
+benchmark's loader `h2r_io` from the package `h2r-io` 0.2.0, pinned to the h2r-bench tag `h2r-io-v0.2.0`.
 
-Tests (CUDA, a packed group; `FDR_H2R_RUN` adds the deployment and method rollout tests; the name mapping
-and package tests of the method rollout run without either):
+Tests (the GPU ones need CUDA; `FDR_H2R_RUN` adds the deployment and method rollout tests, and the replay
+rollout needs a run with a success archive):
 
 ```bash
-FDR_H2R_GROUP=<group> FDR_H2R_RUN=<run> python -m pytest tests/h2r -q
+FDR_H2R_ROBOT=<robot package> FDR_H2R_TASK=<task> FDR_H2R_GROUP=<group> FDR_H2R_RUN=<run> python -m pytest tests/h2r -q
 ```
 
 ## Method rollout (method-sim)
