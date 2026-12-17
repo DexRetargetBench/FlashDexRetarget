@@ -18,6 +18,6 @@ rsl-rl-lib==5.5.1
 prettytable==3.3.0
 tqdm
 pyyaml
-h2r-io @ git+ssh://git@github.com/dex-synth/h2r_bench.git@h2r-io-v1#subdirectory=packages/h2r-io  # bench task loader and protocol client
+h2r-io @ git+https://github.com/DexRetargetBench/h2r-bench.git@h2r-io-v0.2.0#subdirectory=packages/h2r-io  # bench task loader and protocol client
 wandb
 pytest

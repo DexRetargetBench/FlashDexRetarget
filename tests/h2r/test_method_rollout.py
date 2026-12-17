@@ -41,7 +41,8 @@ SCENE = """<mujoco><compiler angle="radian"/><worldbody>
 def _task(joint_names=("a", "b")):
     return SimpleNamespace(
         task_id="t", demo=SimpleNamespace(demo_id="d"),
-        robot=SimpleNamespace(robot_id="r", semantics={"joint_names": list(joint_names)}),
+        robot=SimpleNamespace(robot_id="r", semantics={"joint_names": list(joint_names),
+                                                       "joint_units": [{"a": "rad", "b": "m"}[n] for n in joint_names]}),
         object_binding={"roots": {"box": {"body": "box", "joint": "box_free"}}, "joints": {"lid": "box_lid"}},
         initial_object_state={"object_roots": {"box": [0.3, 0.0, 0.1, 1.0, 0.0, 0.0, 0.0]},
                               "object_joints": {"lid": 0.2}})
