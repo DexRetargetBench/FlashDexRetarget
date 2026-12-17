@@ -6,7 +6,8 @@ evaluation settings (start frame 0, no reset noise, no object assist). Per contr
 
     frame k (state at k/60 s) -> views; command.compute (reference index k + 1, the native "next reference")
     -> observations -> FlashSAC deterministic action -> process_action (EMA) -> apply_action (residual decode)
-    -> joint position targets of the task's joints.
+    -> joint position targets: the fingers as they are, each wrist's six coordinates as its 7-number world
+    pose (the pose servo's target, flashdex_h2r.wrist with the case's base rotations).
 
 The first frame follows a native reset: managers reset, the command at index 1, link forces zero.
 """
@@ -22,6 +23,8 @@ import numpy as np
 import torch
 from omegaconf import OmegaConf, open_dict
 
+from . import robot as R
+from . import wrist as W
 from .frames import FrameContacts, FrameMultiSim, FrameState
 
 METHOD = "flashdexretarget"
@@ -67,7 +70,7 @@ class Controller:
         case = next((c for c in group["cases"] if c["task_id"] == hello["task_id"]), None)
         if case is None:
             raise ValueError(f"task {hello['task_id']} is not in the policy's training group")
-        if hello["robot_name"] != "sharpa_wave" or hello["demo_id"] != case["demo_id"] \
+        if hello["robot_name"] != R.ROBOT_NAME or hello["demo_id"] != case["demo_id"] \
                 or hello["robot_id"] != case["robot_id"]:
             raise ValueError("hello does not match the prepared task")
         obs = hello["observation"]
@@ -95,7 +98,8 @@ class Controller:
             cfg.runner.agent.use_compile = False
         slots = torch.full((B,), int(case["slot"]), dtype=torch.long)
         scene, sim, _, _ = build_scene(cfg, self.group, self.device, num_envs=B, env_slots=slots,
-                                       sim_factory=lambda models, nw: FrameMultiSim(models, nw, self.device))
+                                       sim_factory=lambda models, nw, servos: FrameMultiSim(models, nw, self.device,
+                                                                                            servos))
         env_cfg = IsaacEnvCfg(decimation=int(cfg.decimation), physics_dt=float(cfg.sim.dt),
                               episode_length_s=1.0e9, seed=None, num_envs=B, **build_managers(cfg))
         env = IsaacManagerBasedRlEnv(env_cfg, scene, sim, device=self.device)
@@ -117,7 +121,10 @@ class Controller:
         self.agent.load(str(self.checkpoint))
         self.enc_keys = sorted(k for k in env.observation_manager.active_terms if k not in ("actor", "critic"))
         robot = scene.robot
-        self.joint_cols = [robot.joint_names.index(n) for n in hello["joint_names"]]
+        self.wrists = {W.free_joint(s): i for i, s in enumerate(("left", "right"))}  # the views' wrist order
+        self.joint_cols = {n: robot.joint_names.index(n) for n in hello["joint_names"] if n not in self.wrists}
+        if set(hello["joint_names"]) != set(self.joint_cols) | set(self.wrists):
+            raise ValueError("the task's joints differ from the policy's robot")
 
     def start_request(self, hello: dict) -> dict:
         from h2r_io import client
@@ -182,11 +189,17 @@ class Controller:
         self.last_action = action
         env.action_manager.process_action(action)
         env.action_manager.apply_action()
-        target = self.scene.robot.data.joint_pos_target[:, self.joint_cols].cpu().numpy()
+        robot = self.scene.robot
+        target = robot.data.joint_pos_target
+        fingers = target[:, list(self.joint_cols.values())].cpu().numpy()
+        pos, quat = robot.wrist_pose(target[:, robot._wrist_cols])
+        poses = torch.cat([pos, quat], -1).double().cpu().numpy()          # (B, 2, 7)
         self.k = k
-        names = self.hello["joint_names"]
-        commands = {e["episode_id"]: {"tick": e["tick"], "joint_targets": dict(zip(names, target[r].tolist()))}
-                    for r, e in zip(rows, eps)}
+        commands = {}
+        for r, e in zip(rows, eps):
+            joint_targets = dict(zip(self.joint_cols, fingers[r].tolist()))
+            joint_targets.update({n: poses[r, i].tolist() for n, i in self.wrists.items()})
+            commands[e["episode_id"]] = {"tick": e["tick"], "joint_targets": joint_targets}
         self.trace.append({"k": k, "tick": eps[0]["tick"], "motion_step": int(self.cmd.motion_steps[0]),
                            "active": len(rows), "seconds": time.perf_counter() - t0})
         return {"type": "step", "commands": commands}

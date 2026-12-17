@@ -74,13 +74,17 @@ def replay(run: Path, training: dict, cfg, case: dict):
     if path is None:
         raise RuntimeError(f"no archived successful rollout for {case['case_id']}: nothing to replay")
     with np.load(path, allow_pickle=False) as z:
-        joints, pose, targets = z["joint_names"].tolist(), z["initial_joint_pos"].tolist(), z["joint_pos_target"]
+        joints, initial, targets = z["joint_names"].tolist(), z["initial_joint_pos"], z["joint_pos_target"]
+    group = json.loads((Path(training["group"]) / "group.json").read_text())
+    pose = open_loop.bench_targets(joints, initial[None].astype(np.float64), list(case["initial_robot"]),
+                                   case["wrist_bases"],
+                                   group["robot"]["wrist_rest"])[0]
     steps = int(case["archive_entry"]["first_saved_env_step"])
     controller = {"checkpoint": str(path), "archive_sha256": open_loop.sha256(path),
                   "completed_iterations": closed_loop.interaction_steps(cfg, steps), "completed_env_steps": steps,
                   "progress_unit": "interaction_steps_at_archiving", "training_run": str(run),
                   "training_final_checkpoint_sha256": training.get("final_checkpoint_sha256")}
-    return open_loop.METHOD, controller, dict(zip(joints, pose)), (joints, targets)
+    return open_loop.METHOD, controller, pose, (joints, targets)
 
 
 DEPLOYMENTS = {"policy": policy, "replay": replay}
@@ -90,10 +94,14 @@ DEPLOYMENTS = {"policy": policy, "replay": replay}
 
 
 def state_columns(model, task) -> dict:
-    """qpos addresses in the method's model of the package's state columns (h2r_io state_names), by name."""
+    """qpos addresses in the method's model of the package's state columns (h2r_io state_names), by name; a
+    free wrist takes its 7 qpos columns (the protocol's pose layout)."""
+    import mujoco
+
     names, binding = state_names(task), task.object_binding
     address = lambda joint: int(model.joint(joint).qposadr[0])  # noqa: E731
-    return {"robot_q": [address(n) for n in names["joint_names"]],
+    width = lambda joint: 7 if model.joint(joint).type[0] == mujoco.mjtJoint.mjJNT_FREE else 1  # noqa: E731
+    return {"robot_q": [address(n) + i for n in names["joint_names"] for i in range(width(n))],
             "object_roots": [address(binding["roots"][n]["joint"]) for n in names["object_roots"]],
             "object_q": [address(binding["joints"][n]) for n in names["object_joints"]]}
 
@@ -102,7 +110,8 @@ def initial_qpos(model, task, pose: dict) -> np.ndarray:
     """The evaluation initial state as the model's qpos: the robot at `pose`, the objects at the task's start."""
     names, columns, start = state_names(task), state_columns(model, task), task.initial_object_state
     qpos = np.full(model.nq, np.nan)
-    qpos[columns["robot_q"]] = [pose[n] for n in names["joint_names"]]
+    qpos[columns["robot_q"]] = np.concatenate([np.atleast_1d(np.asarray(pose[n], np.float64))
+                                               for n in names["joint_names"]])
     for address, name in zip(columns["object_roots"], names["object_roots"]):
         qpos[address:address + 7] = start["object_roots"][name]
     qpos[columns["object_q"]] = [start["object_joints"][n] for n in names["object_joints"]]

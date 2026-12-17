@@ -51,9 +51,10 @@ def _task(joint_names=("a", "b")):
 def _hello(task, case, worlds):
     """The fields of the evaluation's hello that the clients read."""
     return {"type": "hello", "protocol": "h2r-evaluation-v2", "task_id": case["task_id"],
-            "demo_id": task.demo.demo_id, "robot_id": task.robot.robot_id, "robot_name": "sharpa_wave",
+            "demo_id": task.demo.demo_id, "robot_id": task.robot.robot_id, "robot_name": task.robot.name,
             "dt_s": 1 / 300, "end_tick": round(task.duration_s * 300),
-            "joint_names": task.robot.semantics["joint_names"], "object": task.object_binding,
+            "joint_names": task.robot.semantics["joint_names"], "joint_units": task.robot.semantics["joint_units"],
+            "object": task.object_binding,
             "observation": {"contacts": True, "contact_coverage": "robot-all-v1"},
             "episodes": [{"episode_id": f"seed-{i}", "seed": i} for i in range(worlds)]}
 
@@ -121,8 +122,9 @@ def test_replay_deployment_is_the_replay_clients_start_request(tmp_path):
         directory.mkdir(parents=True)
     (task_dir / "scene.xml").write_text(SCENE)
     (run / "train" / "final" / "flashsac.pt").write_bytes(b"checkpoint")
-    case = {"case_id": "toy/clip/sharpa_wave", "task_id": "t", "slot": 3, "task_path": str(task_dir)}
-    (group / "group.json").write_text(json.dumps({"cases": [case]}))
+    case = {"case_id": "toy/clip/sharpa_wave", "task_id": "t", "slot": 3, "task_path": str(task_dir),
+            "wrist_bases": {}, "initial_robot": {"a": 0.0, "b": 0.0}}  # no free wrist in the toy robot
+    (group / "group.json").write_text(json.dumps({"cases": [case], "robot": {"wrist_rest": {}}}))
     training = {"group": str(group), "final_checkpoint": str(run / "train" / "final" / "flashsac.pt"),
                 "final_checkpoint_sha256": "f", "control_dt_s": 0.0166666668}
     (run / "h2r_training.json").write_text(json.dumps(training))
@@ -169,7 +171,8 @@ def test_rollout_starts_at_the_evaluation_state_and_records_every_physics_step(d
     initial, objects = start["initial_robot"]["seed-0"], task.initial_object_state
     for states, entry in zip(episodes, manifest["episodes"]):
         np.testing.assert_allclose(states["time_s"], np.arange(4 * steps + 1) / 240, rtol=0, atol=1e-12)
-        np.testing.assert_allclose(states["robot_q"][0], [initial[n] for n in manifest["joint_names"]], atol=1e-6)
+        np.testing.assert_allclose(states["robot_q"][0], np.concatenate(
+            [np.atleast_1d(initial[n]) for n in manifest["joint_names"]]), atol=1e-6)
         np.testing.assert_allclose(states["object_root_poses"][0],
                                    [objects["object_roots"][n] for n in manifest["object_roots"]], atol=1e-6)
         np.testing.assert_allclose(states["object_q"][0],

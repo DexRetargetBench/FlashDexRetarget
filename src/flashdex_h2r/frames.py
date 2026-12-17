@@ -1,7 +1,8 @@
 """The benchmark's frames as the state source of the training views (deployment, no physics).
 
 FrameMultiSim has the MultiSim surface the views read (per task: qpos, qvel, ctrl, xfrc, xpos, xquat, cvel,
-subtree_com, ...). Each frame writes the robot joints (robot_q, robot_dq by name), every free object root
+subtree_com, ...). Each frame writes the robot joints (robot_q, robot_dq by name in the protocol's joint
+layout: a free wrist's 7 q and 6 v columns are its qpos and qvel), every free object root
 (pose and world velocity at the body origin from `bodies`) and the articulation joints (object_q, object_dq);
 the same task model then runs CPU MuJoCo kinematics/com_pos/com_vel, so bodies, sites and link-origin
 velocities follow the same definitions as in training. Contact records become per-link net forces through
@@ -15,13 +16,14 @@ import numpy as np
 import torch
 
 import simulator.isaacsim  # noqa: F401  (puts the vendored mjlab-compat on sys.path, as in training)
+from h2r_io import joint_layout  # noqa: E402
 from mjlab.utils.lab_api.math import quat_apply_inverse  # noqa: E402
 
 from .mjwarp.sim import TaskModel, link_net_force
 
 
 class FrameTaskSim:
-    def __init__(self, tm: TaskModel, nworld: int, device: str) -> None:
+    def __init__(self, tm: TaskModel, nworld: int, device: str, servos: dict | None = None) -> None:
         self.tm, self.nworld, self.device = tm, nworld, device
         m = tm.mjm
         self.m, self.datas = m, [mujoco.MjData(m) for _ in range(nworld)]
@@ -34,6 +36,9 @@ class FrameTaskSim:
         self.qfrc_actuator = z(nworld, m.nv)
         self.root = torch.as_tensor(m.body_rootid, device=device, dtype=torch.long)
         self.overflow = torch.zeros(nworld, dtype=torch.int32, device=device)
+        # the views write each pose servo's target here; the controller sends it to the benchmark
+        self.servo_joints = list(servos or {})
+        self.servo_target = torch.zeros(nworld, len(self.servo_joints), 7, device=device)
 
     def kinematics(self) -> None:
         qpos, qvel = self.qpos.double().cpu().numpy(), self.qvel.double().cpu().numpy()
@@ -59,11 +64,11 @@ class FrameMultiSim:
 
     simulates = False
 
-    def __init__(self, models: list[TaskModel], nworlds: list[int], device: str) -> None:
+    def __init__(self, models: list[TaskModel], nworlds: list[int], device: str, servos: dict | None = None) -> None:
         if len(models) != 1:
             raise ValueError("the deployment state source holds the evaluated task only")
         self.device = device
-        self.sims = [FrameTaskSim(models[0], nworlds[0], device)]
+        self.sims = [FrameTaskSim(models[0], nworlds[0], device, servos)]
         self.starts = [0]
         self.num_envs = nworlds[0]
         self.env_task = torch.zeros(self.num_envs, dtype=torch.long, device=device)
@@ -104,8 +109,14 @@ class FrameState:
         s = sim.sims[0]
         m, tm = s.m, s.tm
         joint = lambda n: tm.joint[n]  # noqa: E731
-        self.robot_q = [int(m.jnt_qposadr[joint(n)]) for n in hello["joint_names"]]
-        self.robot_v = [int(m.jnt_dofadr[joint(n)]) for n in hello["joint_names"]]
+        layout = joint_layout({"joint_names": hello["joint_names"], "joint_units": hello["joint_units"]})
+        self.robot_q, self.robot_v, self.q_cols, self.v_cols = [], [], [], []
+        for n, (qs, vs) in layout.items():
+            qa, da = int(m.jnt_qposadr[joint(n)]), int(m.jnt_dofadr[joint(n)])
+            self.q_cols += list(range(qs.start, qs.stop))
+            self.robot_q += list(range(qa, qa + qs.stop - qs.start))
+            self.v_cols += list(range(vs.start, vs.stop))
+            self.robot_v += list(range(da, da + vs.stop - vs.start))
         obj = hello["object"]
         self.roots = []
         for root in obj["roots"].values():
@@ -118,8 +129,8 @@ class FrameState:
 
     def write(self, rows: list[int], episodes: list[dict]) -> None:
         s = self.sim.sims[0]
-        q = torch.as_tensor([e["robot_q"] for e in episodes], dtype=torch.float32, device=s.device)
-        v = torch.as_tensor([e["robot_dq"] for e in episodes], dtype=torch.float32, device=s.device)
+        q = torch.as_tensor([e["robot_q"] for e in episodes], dtype=torch.float32, device=s.device)[:, self.q_cols]
+        v = torch.as_tensor([e["robot_dq"] for e in episodes], dtype=torch.float32, device=s.device)[:, self.v_cols]
         w = torch.as_tensor(rows, device=s.device)
         s.qpos[w[:, None], torch.as_tensor(self.robot_q, device=s.device)] = q
         s.qvel[w[:, None], torch.as_tensor(self.robot_v, device=s.device)] = v

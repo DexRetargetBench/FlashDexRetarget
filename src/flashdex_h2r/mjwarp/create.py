@@ -31,7 +31,7 @@ from .views import BodySet, ContactLinks, LinkBank, ObjectView, RobotView, Scene
 
 def load_group(group_dir: Path) -> tuple[dict, dict]:
     group = json.loads((group_dir / "group.json").read_text())
-    if group.get("format") != "flashdex-h2r-group-v1":
+    if group.get("format") != "flashdex-h2r-group-v2":
         raise ValueError(f"{group_dir}: not an H2R training group")
     packed = torch.load(group_dir / "motion.pt", map_location="cpu", weights_only=False)
     return group, packed
@@ -54,11 +54,14 @@ def build_scene(cfg, group_dir: Path, device: str, num_envs: int | None = None, 
 
     Training: environments allotted over every slot by motion count, physics from MultiSim. The deployment
     client passes env_slots (every env on its task's slot) and a sim_factory(models, nworlds) of the same shape
-    whose state comes from the benchmark's frames; only the slots that have environments get a model."""
+    whose state comes from the benchmark's frames; only the slots that have environments get a model.
+    The robot entity has the method's joints (robot.wrist_chain_spec); the task models' free wrists are driven
+    by the robot's pose servos."""
     group, packed = load_group(group_dir)
     robot = load_robot(group["robot"]["package"])
     R.install_naming(robot.semantics)
-    spec_fn = lambda: R.robot_spec(robot.mjcf)  # noqa: E731
+    spec_fn = lambda: R.wrist_chain_spec(R.robot_spec(robot.mjcf))  # noqa: E731
+    servos = robot.semantics["pose_servos"]
     robot_model = spec_fn().compile()
     cases = group["cases"]
     S = len(cases)
@@ -101,9 +104,9 @@ def build_scene(cfg, group_dir: Path, device: str, num_envs: int | None = None, 
         models.append(TaskModel.load(c["key"], str(task.scene_xml), timestep))
     if sim_factory is None:
         mw = cfg.sim.mjwarp
-        multi = MultiSim(models, nworlds, device, int(mw.nconmax), int(mw.njmax))
+        multi = MultiSim(models, nworlds, device, int(mw.nconmax), int(mw.njmax), servos)
     else:
-        multi = sim_factory(models, nworlds)
+        multi = sim_factory(models, nworlds, servos)
     cases_live = [cases[k] for k in live]
 
     clock = _FreshnessClock()
@@ -113,7 +116,11 @@ def build_scene(cfg, group_dir: Path, device: str, num_envs: int | None = None, 
     sim._clock, sim.scene = clock, scene
 
     parked = group["robot"]["parked_left"] | group["robot"].get("parked_right", {})
-    robot_view = RobotView(multi, robot_model, spec_fn, models, [c["hand_sides"] for c in cases_live], parked, clock)
+    robot_view = RobotView(multi, robot_model, spec_fn, models, [c["hand_sides"] for c in cases_live], parked, clock,
+                           [c["wrist_bases"] for c in cases_live], group["robot"]["wrist_rest"])
+    robot_view.spec_for = lambda bases: R.wrist_chain_spec(R.robot_spec(robot.mjcf), bases)
+    robot_view.case_bases = torch.as_tensor([[c["wrist_bases"][s] for s in ("left", "right")] for c in cases],
+                                            dtype=torch.float64)  # (S, 2, 3, 3), every case: the reference FK
     scene.robot = robot_view
     scene.entities[cfg.robot.entity_name] = robot_view
 

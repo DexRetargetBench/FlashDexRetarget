@@ -8,6 +8,10 @@ object assist (each motion-set body pulled to its own reference), drop terminati
 a single body every term reduces to the native expression; rigid tasks also keep the native point sampling.
 Resets write every object joint of the task (free roots, hinges, carried and passive objects) at the reset
 frame of the reference.
+
+The robot's wrist coordinates carry a base rotation per clip (flashdex_h2r.wrist): the robot view reads them
+back nearest the command's current reference, and the reference forward kinematics runs clip by clip on the
+wrist chain with that clip's bases.
 """
 
 from __future__ import annotations
@@ -75,6 +79,28 @@ class H2RMotionTrackingCommand(IsaacMotionTrackingCommand):
             raise NotImplementedError("ref_noise / static_offset / perturb assume one rigid object per hand")
         super().__init__(cfg, env)
         self._load_h2r_bodies()
+        self.robot.anchor_fn = lambda: self.ref_joint_pos
+
+    _REF_FK = ("_robot_ref_tip_pos", "_robot_ref_level1_pos", "_robot_ref_all_pos", "_robot_ref_all_lin_vel",
+               "_robot_ref_tip_lin_vel", "_robot_ref_wrist_pos", "_robot_ref_wrist_quat")
+
+    def _compute_robot_ref_state(self) -> None:
+        """The native reference forward kinematics, clip by clip on the wrist chain with the clip's bases."""
+        lib, robot = self.motion_lib, self.robot
+        joint_pos, joint_vel, spec_fn = lib.robot_joint_pos, lib.robot_joint_vel, robot.cfg.spec_fn
+        parts: dict[str, list] = {k: [] for k in self._REF_FK}
+        try:
+            for clip, (a, n) in enumerate(zip(lib.length_starts.tolist(), lib._motion_num_frames.tolist())):
+                bases = {side: robot.case_bases[clip, i].numpy() for i, side in enumerate(("left", "right"))}
+                lib.robot_joint_pos, lib.robot_joint_vel = joint_pos[a:a + n], joint_vel[a:a + n]
+                robot.cfg.spec_fn = lambda b=bases: robot.spec_for(b)
+                super()._compute_robot_ref_state()
+                for k in self._REF_FK:
+                    parts[k].append(getattr(self, k))
+        finally:
+            lib.robot_joint_pos, lib.robot_joint_vel, robot.cfg.spec_fn = joint_pos, joint_vel, spec_fn
+        for k in self._REF_FK:
+            setattr(self, k, torch.cat(parts[k], 0))
 
     # ── packed composite data ──────────────────────────────────────────────────────────────────
 

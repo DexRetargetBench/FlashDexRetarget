@@ -246,35 +246,86 @@ def test_reset_writes_every_object_joint_at_its_reference(scene, group):
         torch.testing.assert_close(s.qvel[:, dadr], v[f].expand(s.nworld, -1))
 
 
-def test_placeholder_hand_stays_parked(scene, group):
-    scene, packed = scene
-    robot = scene.robot
-    parked = [k for k, miss in enumerate(robot._has_jmiss) if miss]
-    if not parked:
-        pytest.skip("no single-hand task in this group")
-    target = torch.randn(scene.num_envs, robot.num_joints, device=robot.device)
+def test_wrist_coordinates_read_and_write_the_free_wrist(scene):
+    """Wrist coordinates written as a joint state put each free wrist at coords_to_pose (velocities through
+    rates_to_velocity) and its servo target there; read back they return; targets reach the servo as poses."""
+    from flashdex_h2r import wrist as W
+
+    scene, _ = scene
+    robot, multi = scene.robot, scene.multi
+    B, J = scene.num_envs, robot.num_joints
+    gen = torch.Generator(device=robot.device).manual_seed(0)
+    lo, hi = robot._limits[..., 0], robot._limits[..., 1]
+    q = robot._default_q.clone()
+    v = torch.zeros(B, J, device=robot.device)
+    wc = robot._wrist_cols.reshape(-1)
+    q[:, wc] = torch.rand(B, wc.numel(), device=robot.device, generator=gen) * 2 - 1
+    q[:, robot._wrist_cols[:, 4]] *= 1.2                                  # |pitch| < 1.2 rad
+    q[:, robot._wrist_cols[:, 3:]] *= 3.0
+    fc = robot._finger_cols
+    q[:, fc] = lo[:, fc] + (hi[:, fc] - lo[:, fc]) * torch.rand(B, fc.numel(), device=robot.device, generator=gen)
+    v[:] = torch.randn(B, J, device=robot.device, generator=gen) * 0.5
+    robot._park_q[:] = 0.0  # no parked override in this check: every joint is written as given
+    for k in range(len(robot._park)):
+        robot._park[k][:] = False
+    robot._has_park = [False] * len(robot._park)
+    robot.write_joint_state_to_sim(q, v)
+    pos, quat = W.coords_to_pose(q[:, robot._wrist_cols], robot._base, robot._rest)
+    lin, ang = W.rates_to_velocity(v[:, robot._wrist_cols], q[:, robot._wrist_cols])
+    fq, fv = robot._free_state()
+    torch.testing.assert_close(fq[..., :3], pos, atol=1e-5, rtol=0)
+    torch.testing.assert_close((fq[..., 3:] * quat).sum(-1).abs(), torch.ones(B, 2, device=robot.device), atol=1e-5, rtol=0)
+    torch.testing.assert_close(fv, torch.cat([lin, ang], -1), atol=1e-5, rtol=0)
+    rq, rv = robot.data.joint_pos, robot.data.joint_vel
+    torch.testing.assert_close(rq, q, atol=2e-5, rtol=0)
+    torch.testing.assert_close(rv, v, atol=2e-3, rtol=1e-4)
+    target = q + 0.1 * torch.randn(B, J, device=robot.device, generator=gen)
     robot.set_joint_position_target(target)
-    q = robot.data.joint_pos
-    for k in parked:
-        rows = slice(scene.multi.starts[k], scene.multi.starts[k] + scene.multi.sims[k].nworld)
-        miss = robot._jmiss[k]
+    robot.write_targets()
+    tpos, tquat = W.coords_to_pose(target[:, robot._wrist_cols], robot._base, robot._rest)
+    for k, s in enumerate(multi.sims):
+        rows = slice(multi.starts[k], multi.starts[k] + s.nworld)
+        st = s.servo_target[:, robot._servo[k]]
+        torch.testing.assert_close(st[..., :3], tpos[rows], atol=1e-5, rtol=0)
+        torch.testing.assert_close((st[..., 3:] * tquat[rows]).sum(-1).abs(), torch.ones(s.nworld, 2, device=robot.device),
+                                   atol=1e-5, rtol=0)
+        torch.testing.assert_close(s.ctrl[:, robot._fa[k]], target[rows][:, fc])
+
+
+def test_unused_hand_is_held_at_the_parked_pose(tmp_path_factory, group):
+    """A single-hand task's other hand: its reference is the parked pose (MANO reference its forward
+    kinematics), its targets are forced there whatever the policy sends."""
+    from flashdex_h2r.mjwarp.create import build_scene
+
+    single = [k for k, c in enumerate(group["cases"]) if len(c["hand_sides"]) == 1]
+    if not single:
+        pytest.skip("no single-hand task in this group")
+    torch.cuda.set_device(torch.device(DEVICE))
+    slots = torch.tensor(single).repeat_interleave(2)
+    cfg = _cfg(tmp_path_factory.mktemp("cfg_parked"))
+    scene, _, _, packed = build_scene(cfg, Path(GROUP).resolve(), DEVICE, num_envs=len(slots), env_slots=slots)
+    robot, multi = scene.robot, scene.multi
+    for i, k in enumerate(single):
         case = group["cases"][k]
         active, = case["hand_sides"]
         side = "right" if active == "left" else "left"
-        assert [n for n, absent in zip(robot.joint_names, miss.tolist()) if absent] == [
+        rows = slice(multi.starts[i], multi.starts[i] + multi.sims[i].nworld)
+        park = robot._park[i]
+        assert [n for n, p in zip(robot.joint_names, park.tolist()) if p] == [
             n for n in robot.joint_names if n.startswith(f"{side}_")]
         start = int(packed["length_starts"][k])
         end = start + int(packed["motion_num_frames"][k])
-        ref = packed["joint_pos"][start:end, miss.cpu()]
-        torch.testing.assert_close(ref, robot._park_q[miss].cpu().expand_as(ref))
-        wrist = robot.site_names.index(f"{side}_palm")
-        wrist_ref = packed[f"mano_{side}_wrist_pos"][start:end]
-        wrist_pos = robot.data.site_pos_w[scene.multi.starts[k], wrist].cpu()
-        torch.testing.assert_close(wrist_ref, wrist_pos.expand_as(wrist_ref))
+        ref = packed["joint_pos"][start:end]
+        torch.testing.assert_close(ref[:, park.cpu()], robot._park_q[park].cpu().expand(end - start, -1))
+        n = multi.sims[i].nworld
+        robot.write_joint_state_to_sim(ref[:1].to(robot.device).expand(n, -1), torch.zeros(n, robot.num_joints,
+                                       device=robot.device), env_ids=torch.arange(rows.start, rows.stop, device=robot.device))
+        palm = robot.site_names.index(f"{side}_palm")
+        wrist_ref = packed[f"mano_{side}_wrist_pos"][start]
+        torch.testing.assert_close(robot.data.site_pos_w[rows.start, palm].cpu(), wrist_ref, atol=1e-5, rtol=0)
         assert case["bodies"][side] == case["bodies"][active]
-        torch.testing.assert_close(robot.data.joint_pos_target[rows][:, miss], robot._park_q[miss].expand(
-            scene.multi.sims[k].nworld, -1))
-        torch.testing.assert_close(q[rows][:, miss], robot._park_q[miss].expand(scene.multi.sims[k].nworld, -1))
+        robot.set_joint_position_target(torch.randn(scene.num_envs, robot.num_joints, device=robot.device))
+        torch.testing.assert_close(robot.data.joint_pos_target[rows][:, park], robot._park_q[park].expand(n, -1))
 
 
 # ── deployment ───────────────────────────────────────────────────────────────────────────────────
@@ -289,8 +340,9 @@ def _frames_from_training(multi, k, rows, hello, step, body_names, last):
     qpos, qvel = s.qpos.double().cpu().numpy(), s.qvel.double().cpu().numpy()
     xpos, xquat = s.xpos.double().cpu().numpy(), s.xquat.double().cpu().numpy()
     cvel, com = s.cvel.double().cpu().numpy(), s.subtree_com.double().cpu().numpy()
-    jq = [m.jnt_qposadr[s.tm.joint[n]] for n in hello["joint_names"]]
-    jv = [m.jnt_dofadr[s.tm.joint[n]] for n in hello["joint_names"]]
+    width = lambda n: 7 if m.jnt_type[s.tm.joint[n]] == mujoco.mjtJoint.mjJNT_FREE else 1  # noqa: E731
+    jq = [m.jnt_qposadr[s.tm.joint[n]] + i for n in hello["joint_names"] for i in range(width(n))]
+    jv = [m.jnt_dofadr[s.tm.joint[n]] + i for n in hello["joint_names"] for i in range(6 if width(n) == 7 else 1)]
     oj = [s.tm.joint[n] for n in hello["object"]["joints"].values()]
     records = [[] for _ in range(s.nworld)]
     if step > 0:
@@ -342,6 +394,7 @@ def test_deployment_reproduces_the_training_policy_step_by_step(group, slot, tmp
     states as benchmark frames issue the same joint targets over 24 control steps."""
     from agents import build_agent
     from envs.vec_env import FlatObsVecEnv
+    from flashdex_h2r import robot as R
     from flashdex_h2r.controller import Controller
     from h2r_io import load_task
     from h2r_io.method_rollout import state_names
@@ -357,8 +410,9 @@ def test_deployment_reproduces_the_training_policy_step_by_step(group, slot, tmp
     B = 2
     joint_names = state_names(task)["joint_names"]
     hello = {"type": "hello", "protocol": "h2r-evaluation-v2", "task_id": case["task_id"], "demo_id": case["demo_id"],
-             "robot_id": case["robot_id"], "robot_name": "sharpa_wave", "dt_s": 1 / 240, "end_tick": 240,
-             "joint_names": joint_names, "object": task.object_binding,
+             "robot_id": case["robot_id"], "robot_name": R.ROBOT_NAME, "dt_s": 1 / 240, "end_tick": 240,
+             "joint_names": joint_names, "joint_units": task.robot.semantics["joint_units"],
+             "object": task.object_binding,
              "observation": {"contacts": True, "contact_coverage": "robot-all-v1"},
              "episodes": [{"episode_id": f"seed-{i}", "seed": i} for i in range(B)]}
     ctrl = Controller(Path(RUN), checkpoint=CHECKPOINT, device=DEVICE)
@@ -397,9 +451,30 @@ def test_deployment_reproduces_the_training_policy_step_by_step(group, slot, tmp
     enc = sorted(k for k in env.observation_manager.active_terms if k not in ("actor", "critic"))
     obs, _ = env.reset()
     cmd.motion_ids[:] = slot
-    names = scene.robot.joint_names
-    cols = [names.index(n) for n in joint_names]
     last = {"ticks": ctrl.ticks}
+
+    def flat(targets):
+        """Targets by name -> one vector; a wrist pose's quaternion with w >= 0."""
+        out = []
+        for n in joint_names:
+            x = np.atleast_1d(np.asarray(targets[n], np.float64))
+            if len(x) == 7 and x[3] < 0:
+                x = np.r_[x[:3], -x[3:]]
+            out.append(x)
+        return np.concatenate(out)
+
+    def training_targets():
+        robot = scene.robot
+        t = robot.data.joint_pos_target
+        pos, quat = robot.wrist_pose(t[:, robot._wrist_cols])
+        out = []
+        for r in range(B):
+            row = {n: float(t[r, robot.joint_names.index(n)]) for n in joint_names if n in robot.joint_names}
+            row.update({f"{side}_wrist_joint": torch.cat([pos[r, i], quat[r, i]]).double().cpu().numpy()
+                        for i, side in enumerate(("left", "right"))})
+            out.append(flat(row))
+        return np.stack(out)
+
     worst = 0.0
     with torch.no_grad():
         for step in range(24):
@@ -408,10 +483,9 @@ def test_deployment_reproduces_the_training_policy_step_by_step(group, slot, tmp
             x = torch.cat([obs["actor"]] + [obs[k] for k in enc], -1) if enc else obs["actor"]
             action = torch.as_tensor(np.asarray(agent.act(x, deterministic=True)), device=DEVICE)
             obs, _, term, _, _ = env.step(action)  # the targets of this control step stay set after it
-            expect = scene.robot.data.joint_pos_target[:, cols].cpu().numpy()
+            expect = training_targets()
             reply = ctrl.step(frames)
-            got = np.array([[reply["commands"][e["episode_id"]]["joint_targets"][n] for n in joint_names]
-                            for e in frames["episodes"]])
+            got = np.stack([flat(reply["commands"][e["episode_id"]]["joint_targets"]) for e in frames["episodes"]])
             worst = max(worst, float(np.abs(got - expect).max()))
             if np.abs(got - expect).max() >= 2e-3:
                 pytest.fail(f"step {step}: {np.abs(got - expect).max():.2e} rad; observation differences: "

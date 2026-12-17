@@ -1,8 +1,11 @@
 """mjlab-shaped views over MultiSim: the surface simulator/isaacsim/{entity,scene,sim,sensors}.py give the
 native env code, with the same conventions (wxyz, world frame, link-origin linear velocity, wrench at the COM).
 
-Environments are contiguous per task. A single-hand task reads the absent hand's joints and bodies
-at the constant parked pose of the group's two-handed robot model.
+Environments are contiguous per task. The robot's joints are the method's (flashdex_h2r.wrist): per hand six
+wrist coordinates, then the fingers. The task model moves each wrist with a free joint under the pose servo;
+the view maps coordinates onto its pose (writes, servo targets) with the environment's base rotations and back
+(reads: the candidate nearest the current reference coordinates). A hand the task does not use is simulated
+and held at the parked pose: its targets are forced there.
 """
 
 from __future__ import annotations
@@ -23,7 +26,10 @@ from simulator.isaacsim.sensors import (
     LinkContactBank,
 )
 
+from .. import wrist as W
 from .sim import MultiSim, link_net_force
+
+SIDES = ("left", "right")
 
 
 def _t(x, device, dtype=torch.float32):
@@ -37,13 +43,13 @@ class RobotData:
     def __init__(self, view: "RobotView") -> None:
         self._v = view
 
-    joint_pos = property(lambda self: self._v._joint("qpos"))
-    joint_vel = property(lambda self: self._v._joint("qvel"))
+    joint_pos = property(lambda self: self._v._joint_state()[0])
+    joint_vel = property(lambda self: self._v._joint_state()[1])
     joint_pos_target = property(lambda self: self._v._target)
     soft_joint_pos_limits = property(lambda self: self._v._limits)
     default_joint_pos = property(lambda self: self._v._default_q)
     default_joint_vel = property(lambda self: torch.zeros_like(self._v._default_q))
-    qfrc_actuator = property(lambda self: self._v._joint("qfrc_actuator"))
+    qfrc_actuator = property(lambda self: self._v._qfrc_actuator())
     body_link_pos_w = property(lambda self: self._v._bodies()[0])
     body_link_quat_w = property(lambda self: self._v._bodies()[1])
     body_link_lin_vel_w = property(lambda self: self._v._bodies()[2])
@@ -59,13 +65,17 @@ class RobotData:
 
 
 class RobotView:
-    """The group's two-handed robot across every task's model (entity order = robot model order, except
-    that the root body is right_root_1, the first moving wrist link, like the native R_forearm_pos_x_link)."""
+    """The group's two-handed robot across every task's model (entity order = method robot model order, except
+    that the root body is right_wrist_carriage, the moving wrist, like the native R_forearm_pos_x_link).
+
+    robot_model / spec_fn: the method robot (robot.wrist_chain_spec, identity bases); task_bases: per task
+    {side: (3, 3)} the policy's base rotations; rest: {side: (3,)} the carriages' rest positions; parked: the
+    unused hand's joint values (method joints)."""
 
     is_fixed_base = True
 
     def __init__(self, sim: MultiSim, robot_model: mujoco.MjModel, spec_fn, task_models, task_hands,
-                 parked: dict[str, float], clock: _FreshnessClock) -> None:
+                 parked: dict[str, float], clock: _FreshnessClock, task_bases: list[dict], rest: dict) -> None:
         dev = sim.device
         self.sim, self.device, self._clock = sim, dev, clock
         self._cache = _Cached(clock)
@@ -73,7 +83,8 @@ class RobotView:
         name = lambda t, i: mujoco.mj_id2name(m, t, i)  # noqa: E731
         self.joint_names = [name(mujoco.mjtObj.mjOBJ_JOINT, j) for j in range(m.njnt)]
         bodies = [name(mujoco.mjtObj.mjOBJ_BODY, b) for b in range(1, m.nbody)]
-        self.body_names = ["right_root_1"] + [b for b in bodies if b != "right_root_1"]
+        root = W.carriage("right")
+        self.body_names = [root] + [b for b in bodies if b != root]
         self.num_joints = len(self.joint_names)
         self.site_names = [name(mujoco.mjtObj.mjOBJ_SITE, s) for s in range(m.nsite)]
         body_index = {b: i for i, b in enumerate(self.body_names)}
@@ -86,44 +97,44 @@ class RobotView:
         self._limits = _t(m.jnt_range, dev).unsqueeze(0).expand(B, -1, -1).contiguous()
         self._target = torch.zeros(B, J, device=dev)
         self._default_q = torch.zeros(B, J, device=dev)
+        self.anchor_fn = None  # () -> (B, J) reference joint values for wrist readback; set by the command
 
-        # Placeholder joint values and their forward kinematics in entity body order.
-        d = mujoco.MjData(m)
-        park = np.zeros(J)
-        for j, n in enumerate(self.joint_names):
-            if n in parked:
-                park[j] = parked[n]
-                d.qpos[m.jnt_qposadr[j]] = parked[n]
-        mujoco.mj_kinematics(m, d)
-        ids = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, b) for b in self.body_names]
-        self._park_q = _t(park, dev)
-        self._park_xpos = _t(d.xpos[ids], dev)
-        self._park_xquat = _t(d.xquat[ids], dev)
+        wrist = {s: [self.joint_names.index(n) for n in W.joint_names(s)] for s in SIDES}
+        self._wrist_cols = _t([wrist[s] for s in SIDES], dev, torch.long)               # (2, 6)
+        in_wrist = {c for s in SIDES for c in wrist[s]}
+        self._finger_cols = _t([j for j in range(J) if j not in in_wrist], dev, torch.long)
+        fingers = [self.joint_names[j] for j in self._finger_cols.tolist()]
+        self._rest = _t([rest[s] for s in SIDES], dev)                                 # (2, 3)
+        self._park_q = _t([parked.get(n, 0.0) for n in self.joint_names], dev)
 
-        # per task: qpos / dof / actuator address of every joint, body id of every entity body (-1: parked)
-        self._qadr, self._dadr, self._act, self._jmiss, self._bid, self._bmiss = [], [], [], [], [], []
-        for tm, hands in zip(task_models, task_hands, strict=True):
+        # per task: finger qpos / dof / actuator addresses, free wrist addresses, servo slots, parked mask
+        self._fq, self._fd, self._fa, self._wq, self._wd, self._servo, self._park, self._bid = ([] for _ in range(8))
+        base = []
+        for tm, hands, tb, s in zip(task_models, task_hands, task_bases, sim.sims, strict=True):
             jm = tm.mjm
             act_of = {int(jm.actuator_trnid[a, 0]): a for a in range(jm.nu)
                       if jm.actuator_trntype[a] == mujoco.mjtTrn.mjTRN_JOINT}
-            qadr, dadr, act, miss = [], [], [], []
-            for n in self.joint_names:
-                j = tm.joint.get(n, -1)
-                if j < 0 and (n.partition("_")[0] in hands or n not in parked):
-                    raise ValueError(f"{tm.name}: robot joint {n} missing and not parked")
-                qadr.append(jm.jnt_qposadr[j] if j >= 0 else 0)
-                dadr.append(jm.jnt_dofadr[j] if j >= 0 else 0)
-                act.append(act_of[j] if j >= 0 else 0)
-                miss.append(j < 0)
+            missing = [n for n in fingers + [W.free_joint(x) for x in SIDES] if n not in tm.joint]
+            if missing:
+                raise ValueError(f"{tm.name}: robot joints {missing[:3]} missing from the task model")
+            fj = [tm.joint[n] for n in fingers]
+            self._fq.append(_t(jm.jnt_qposadr[fj], dev, torch.long))
+            self._fd.append(_t(jm.jnt_dofadr[fj], dev, torch.long))
+            self._fa.append(_t([act_of[j] for j in fj], dev, torch.long))
+            wj = [tm.joint[W.free_joint(x)] for x in SIDES]
+            self._wq.append([int(jm.jnt_qposadr[j]) for j in wj])
+            self._wd.append([int(jm.jnt_dofadr[j]) for j in wj])
+            self._servo.append([s.servo_joints.index(W.free_joint(x)) for x in SIDES])
+            self._park.append(_t([n.partition("_")[0] not in hands for n in self.joint_names], dev, torch.bool))
             bid = [tm.body.get(b, -1) for b in self.body_names]
-            self._qadr.append(_t(qadr, dev, torch.long))
-            self._dadr.append(_t(dadr, dev, torch.long))
-            self._act.append(_t(act, dev, torch.long))
-            self._jmiss.append(_t(miss, dev, torch.bool))
-            self._bid.append(_t([max(b, 0) for b in bid], dev, torch.long))
-            self._bmiss.append(_t([b < 0 for b in bid], dev, torch.bool))
-        self._has_jmiss = [bool(x.any()) for x in self._jmiss]
-        self._has_bmiss = [bool(x.any()) for x in self._bmiss]
+            if min(bid) < 0:
+                raise ValueError(f"{tm.name}: robot bodies missing from the task model")
+            self._bid.append(_t(bid, dev, torch.long))
+            base.append(np.stack([np.asarray(tb.get(x, np.eye(3)), np.float64) for x in SIDES]))
+        counts = torch.as_tensor([s.nworld for s in sim.sims], device=dev)
+        self._base = _t(np.stack(base), dev).repeat_interleave(counts, 0)              # (B, 2, 3, 3)
+        self._has_park = [bool(x.any()) for x in self._park]
+        self._wrist_memo: tuple | None = None
         self.data = RobotData(self)
 
     # mjlab name lookups
@@ -151,21 +162,55 @@ class RobotView:
             out.append(self.joint_names.index(n))
         return out, list(names)
 
-    # reads
-    def _joint(self, field: str) -> torch.Tensor:
+    # wrist coordinates <-> free wrist
+    def wrist_pose(self, coords: torch.Tensor, env_rows=slice(None)) -> tuple[torch.Tensor, torch.Tensor]:
+        """(position, wxyz) (N, 2, ...) of wrist coordinates (N, 2, 6) of the environments env_rows."""
+        return W.coords_to_pose(coords, self._base[env_rows], self._rest)
+
+    def _free_state(self):
+        """(qpos (B, 2, 7), qvel (B, 2, 6)) of both free wrists."""
         def fetch():
-            parts = []
+            q, v = [], []
             for k, s in enumerate(self.sim.sims):
-                src = getattr(s, field)
-                adr = self._dadr[k] if field != "qpos" else self._qadr[k]
-                x = src[:, adr]
-                if self._has_jmiss[k]:
-                    fill = self._park_q if field == "qpos" else torch.zeros_like(self._park_q)
-                    x = torch.where(self._jmiss[k], fill, x)
-                parts.append(x)
-            return torch.cat(parts, 0)
+                q.append(torch.stack([s.qpos[:, a:a + 7] for a in self._wq[k]], 1))
+                v.append(torch.stack([s.qvel[:, d:d + 6] for d in self._wd[k]], 1))
+            return torch.cat(q, 0), torch.cat(v, 0)
+
+        return self._cache.get("free", fetch)
+
+    def _finger_state(self, field: str) -> torch.Tensor:
+        def fetch():
+            adr = self._fq if field == "qpos" else self._fd
+            return torch.cat([getattr(s, field)[:, adr[k]] for k, s in enumerate(self.sim.sims)], 0)
 
         return self._cache.get(field, fetch)
+
+    # reads
+    def _joint_state(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """(joint_pos, joint_vel) (B, J). The wrist coordinates are read back nearest the anchor (the current
+        reference coordinates, else the targets), recomputed whenever the state or the anchor changes."""
+        anchor = (self.anchor_fn() if self.anchor_fn is not None else self._target)[:, self._wrist_cols]
+        memo = self._wrist_memo
+        if memo is not None and memo[0] == self._clock.token and torch.equal(memo[1], anchor):
+            return memo[2], memo[3]
+        q, v = self._free_state()
+        coords = W.pose_to_coords(q[..., :3], q[..., 3:], self._base, self._rest, anchor)
+        rates = W.velocity_to_rates(v[..., :3], v[..., 3:], coords)
+        B = q.shape[0]
+        pos = torch.empty(B, self.num_joints, device=self.device)
+        vel = torch.empty_like(pos)
+        pos[:, self._finger_cols] = self._finger_state("qpos")
+        vel[:, self._finger_cols] = self._finger_state("qvel")
+        pos[:, self._wrist_cols] = coords
+        vel[:, self._wrist_cols] = rates
+        self._wrist_memo = (self._clock.token, anchor.clone(), pos, vel)
+        return pos, vel
+
+    def _qfrc_actuator(self) -> torch.Tensor:
+        """Finger actuator forces; the wrists have no actuator (the servo force is applied, not actuated): 0."""
+        out = torch.zeros(self.sim.num_envs, self.num_joints, device=self.device)
+        out[:, self._finger_cols] = self._finger_state("qfrc_actuator")
+        return out
 
     def _bodies(self):
         def fetch():
@@ -178,12 +223,6 @@ class RobotView:
                 com = s.subtree_com[:, s.root[bid]]
                 w = cv[..., :3]
                 v = cv[..., 3:] + torch.cross(w, p - com, dim=-1)
-                miss = self._bmiss[k]
-                if self._has_bmiss[k]:
-                    p = torch.where(miss[:, None], self._park_xpos, p)
-                    q = torch.where(miss[:, None], self._park_xquat, q)
-                    v = torch.where(miss[:, None], torch.zeros_like(v), v)
-                    w = torch.where(miss[:, None], torch.zeros_like(w), w)
                 pos.append(p)
                 quat.append(q)
                 lin.append(v)
@@ -208,16 +247,21 @@ class RobotView:
         assert joint_ids is None, "full-state writes only"
         rows = torch.arange(self.sim.num_envs, device=self.device) if env_ids is None else \
             torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
-        for k, worlds, pos in self.sim.split(rows):
+        coords = position[:, self._wrist_cols]
+        pos, quat = self.wrist_pose(coords, rows)
+        lin, ang = W.rates_to_velocity(velocity[:, self._wrist_cols], coords)
+        for k, worlds, sel in self.sim.split(rows):
             s = self.sim.sims[k]
-            sel = slice(None) if pos is None else pos
+            sel = slice(None) if sel is None else sel
             w = torch.arange(s.nworld, device=self.device) if worlds is None else worlds
-            keep = ~self._jmiss[k]
-            qa, da, ac = self._qadr[k][keep], self._dadr[k][keep], self._act[k][keep]
-            p, v = position[sel][:, keep], velocity[sel][:, keep]
-            s.qpos[w[:, None], qa] = p
-            s.qvel[w[:, None], da] = v
-            s.ctrl[w[:, None], ac] = p
+            p, v = position[sel][:, self._finger_cols], velocity[sel][:, self._finger_cols]
+            s.qpos[w[:, None], self._fq[k]] = p
+            s.qvel[w[:, None], self._fd[k]] = v
+            s.ctrl[w[:, None], self._fa[k]] = p
+            for i, (a, d) in enumerate(zip(self._wq[k], self._wd[k])):
+                s.qpos[w, a:a + 3], s.qpos[w, a + 3:a + 7] = pos[sel][:, i], quat[sel][:, i]
+                s.qvel[w, d:d + 3], s.qvel[w, d + 3:d + 6] = lin[sel][:, i], ang[sel][:, i]
+                s.servo_target[w, self._servo[k][i]] = torch.cat([pos[sel][:, i], quat[sel][:, i]], -1)
         self._target[rows] = position
         self._apply_parked_targets()
         self.sim.kinematics_stale = True
@@ -231,16 +275,19 @@ class RobotView:
     def _apply_parked_targets(self) -> None:
         start = 0
         for k, s in enumerate(self.sim.sims):
-            if self._has_jmiss[k]:
+            if self._has_park[k]:
                 rows = slice(start, start + s.nworld)
-                self._target[rows] = torch.where(self._jmiss[k], self._park_q, self._target[rows])
+                self._target[rows] = torch.where(self._park[k], self._park_q, self._target[rows])
             start += s.nworld
 
     def write_targets(self) -> None:
+        pos, quat = self.wrist_pose(self._target[:, self._wrist_cols])
+        pose = torch.cat([pos, quat], -1)                                              # (B, 2, 7)
         start = 0
         for k, s in enumerate(self.sim.sims):
-            keep = ~self._jmiss[k]
-            s.ctrl[:, self._act[k][keep]] = self._target[start:start + s.nworld][:, keep]
+            rows = slice(start, start + s.nworld)
+            s.ctrl[:, self._fa[k]] = self._target[rows][:, self._finger_cols]
+            s.servo_target[:, self._servo[k]] = pose[rows]
             start += s.nworld
 
     def reset(self, env_ids=None) -> None:
