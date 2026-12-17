@@ -4,7 +4,7 @@
 
 The configuration is the native config/flashdexretarget.yaml with the benchmark robot (envs/robot=sharpa_h2r),
 the MJWarp simulator (envs/simulator=mjwarp: 240 Hz x 4 = 60 Hz control) and the h2r overlay (composite-object
-terms, 400M env steps, native stop-when-all-solved, replay buffer in host memory). Everything else, the FlashSAC
+terms, the native 500M env steps, native stop-when-all-solved, replay buffer in host memory). Everything else, the FlashSAC
 learner and the native evaluation/success archive included, is the native code. RUN receives train/ (the native
 checkpoint layout: step<N>/, final/, success/), logs/ and h2r_training.json (identity and outcome).
 """
@@ -24,8 +24,8 @@ REPO = SRC.parent
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-FORMAT = "flashdex-h2r-training-v1"
-RECIPE = "flashdex-h2r-train-v1"  # MJWarp backend, Isaac contact-sensor definition, composite objects
+FORMAT = "flashdex-h2r-training-v2"
+RECIPE = "flashdex-h2r-train-v2"  # MJWarp backend, Isaac contact-sensor definition, composite objects, free wrist
 BASE_OVERRIDES = ["envs/robot@robot=sharpa_h2r", "envs/simulator@simulator=mjwarp", "+h2r=default"]
 
 

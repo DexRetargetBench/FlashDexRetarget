@@ -1,8 +1,8 @@
 # @package _global_
 # FlashDexRetarget on an H2R training group (flashdex_h2r.train): the native configuration with the MJWarp
-# backend, the benchmark robot and the §4.10 composite-object terms. Budget: the confirmed 400M env steps per
+# backend, the benchmark robot and the §4.10 composite-object terms. Budget: the native 500M env steps per
 # group with the native stop-when-all-solved.
-num_env_steps: 400_000_000
+num_env_steps: 500_000_000
 
 commands:
   _target_: flashdex_h2r.mjwarp.terms.H2RMotionTrackingCommandCfg
