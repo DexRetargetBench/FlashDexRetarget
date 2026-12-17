@@ -4,8 +4,13 @@ The private IK model is built the native way (robot_hand/scene.py build): robot 
 dynamics, contacts only through explicit pairs (hand-static, hand-object, object-static, object-object across
 different objects, fingertip self pairs), each object a free body welded to its reference. What changes is the
 geometry: the robot is the task's robot (native sites and collision names, actuators in qpos order so the
-solver's ctrl = qpos assignments hold), the statics are the task's table / supports / fixed meshes, and every
-interaction part is its own welded body with the task's collision hulls.
+solver's ctrl = qpos assignments hold), the statics are the task's table / floor / supports / fixed meshes, and
+every interaction part is its own welded body with the task's collision hulls.
+
+The common robot's free wrists become the six-joint wrist chain (robot.wrist_chain_spec) with a base rotation
+per hand chosen from the reference's wrist orientations (ik_bases), so the solver stays far from the chain's
+singularity; a hand the task does not use is removed, as in the native single-hand model. The solution is
+handed on as wrist world poses (wrist_poses), which do not depend on that parameterization.
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ from retarget.robot_hand.ik import TIPS, _ik_model, _track, best_run
 from retarget.robot_hand.scene import _ik_dynamics
 
 from . import robot as R
+from . import wrist as W
 from .inputs import _geom_mesh_local
 
 
@@ -31,9 +37,44 @@ def _mat_to_quat(rot: np.ndarray) -> np.ndarray:
     return Rotation.from_matrix(rot).as_quat()[..., [3, 0, 1, 2]]
 
 
-def build_ik_spec(task, scene_cfg, model: mujoco.MjModel) -> tuple[mujoco.MjSpec, list[str], dict]:
-    """(spec, object target names, info). model: the compiled task scene (geometry source)."""
+def ik_bases(clip: dict, sides) -> dict[str, tuple[np.ndarray, float]]:
+    """Per hand: (base rotation, margin rad) of the wrist chain for the reference's palm-body orientations (the
+    MANO wrist target is the native palm site's, the site sits on the palm body)."""
+    out = {}
+    for s in sides:
+        site = next(x for x in R.native_sites() if x["name"] == f"{s}_palm")
+        rot = np.asarray(clip[f"mano_{s}_wrist_rot"], np.float64) @ W.np_quat_to_matrix(site["quat"]).T
+        out[s] = W.choose_base(rot)
+    return out
+
+
+def robot_ik_spec(task, sides, bases: dict[str, np.ndarray]) -> mujoco.MjSpec:
+    """The task's robot with the IK's wrist chains, the hands of sides only."""
     spec = R.robot_spec(task.robot.mjcf)
+    for s in R.SIDES:
+        if s not in sides:
+            spec.delete(spec.body(W.carriage(s)))
+    return R.wrist_chain_spec(spec, bases)
+
+
+def wrist_poses(qpos: np.ndarray, names: list[str], sides, bases: dict[str, np.ndarray],
+                rest: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """Per hand: (T, 7) wrist world pose (position, wxyz) of an IK solution qpos (T, n) with joint names."""
+    out = {}
+    for s in sides:
+        coords = qpos[:, [names.index(n) for n in W.joint_names(s)]].astype(np.float64)
+        pos, quat = W.np_coords_to_pose(coords, bases[s], rest[s])
+        back = W.np_pose_to_coords(pos, quat, bases[s], rest[s], coords)
+        if not np.allclose(back, coords, atol=1e-6):
+            raise RuntimeError(f"{s} wrist: pose -> coordinates does not return the IK solution")
+        out[s] = np.hstack([pos, quat])
+    return out
+
+
+def build_ik_spec(task, scene_cfg, model: mujoco.MjModel, sides,
+                  bases: dict[str, np.ndarray]) -> tuple[mujoco.MjSpec, list[str], dict]:
+    """(spec, object target names, info). model: the compiled task scene (geometry source)."""
+    spec = robot_ik_spec(task, sides, bases)
     joints = [j for j in spec.joints]
     for act in list(spec.actuators):
         spec.delete(act)

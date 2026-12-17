@@ -1,6 +1,6 @@
 """pack: the prepared tasks of one training group -> the native motion.pt plus the H2R group index.
 
-    python -m flashdex_h2r.pack --prepared P1 [P2 ...] --robot ROBOT_PACKAGE --output DIR
+    python -m flashdex_h2r.pack --prepared P1 [P2 ...] --robot ROBOT_PACKAGE --output DIR [--wrist-base reference]
 
 The native retarget/build_motion_pt.build packs the clips (one object slot per task: object ids are prefixed by
 the clip) into DIR/motion.pt next to DIR/objects/<id>/visual.obj. H2R additions written into motion.pt:
@@ -11,10 +11,16 @@ the clip) into DIR/motion.pt next to DIR/objects/<id>/visual.obj. H2R additions 
   reference pos / rotmat / vel / angvel, the per-clip body count and contact-set mask.
 - tips_distance_<side>: the native fingertip-to-object distance, taken over the hand's whole contact set.
 
-A single-hand task gets a placeholder on the missing side (ROBOT_PACKAGE must have both hands): parked
-at a fixed pose 2 m above the workspace, its MANO reference the forward kinematics of that pose, its object the
-active hand's. DIR/group.json indexes the cases, slots, task directories and the parked poses; the SDF grids of
-every body mesh are baked into the native cache.
+The robot's joints are the method's (flashdex_h2r.wrist): per hand six wrist coordinates, then the fingers. The
+prepared wrist poses become coordinates with the policy's base rotation B per hand: chosen per reference
+(--wrist-base reference, the default) or one per side over the whole group (--wrist-base side), each reference
+unwrapped to continuous coordinates. The bases go into DIR/group.json; training and both clients read them.
+
+A single-hand task's other hand (ROBOT_PACKAGE must have both hands) is parked at a fixed pose 2 m above the
+workspace (base rotation identity), its MANO reference the forward kinematics of that pose, its object the
+active hand's. DIR/group.json indexes the cases, slots, task directories, wrist bases, the parked poses and
+each case's initial robot pose in the benchmark's joints; the SDF grids of every body mesh are baked into the
+native cache.
 """
 
 from __future__ import annotations
@@ -37,11 +43,13 @@ from h2r_io import load_robot  # noqa: E402
 from omegaconf import OmegaConf  # noqa: E402
 
 from flashdex_h2r import robot as R  # noqa: E402
+from flashdex_h2r import wrist as W  # noqa: E402
 from flashdex_h2r.prepare import load_prepared, sha256  # noqa: E402
 from retarget.build_motion_pt import angular_velocity, build, velocity  # noqa: E402
 from retarget.human_demo import clips as C  # noqa: E402
 
-FORMAT = "flashdex-h2r-group-v1"
+FORMAT = "flashdex-h2r-group-v2"
+WRIST_BASES = ("reference", "side")
 REPO = SRC.parent
 PACK_CFG = OmegaConf.load(REPO / "config" / "retarget" / "kinematic_retargeting.yaml")
 BODY_MAPPING = [("thumb_MC", "thumb_proximal"), ("thumb_PP", "thumb_intermediate"), ("thumb_DP", "thumb_distal")] + [
@@ -50,7 +58,8 @@ BODY_MAPPING = [("thumb_MC", "thumb_proximal"), ("thumb_PP", "thumb_intermediate
 
 
 def parked_pose(m: mujoco.MjModel, side: str) -> tuple[dict[str, float], dict[str, np.ndarray]]:
-    """Park one wrist 2 m above the workspace and derive its MANO reference from forward kinematics."""
+    """Park one wrist 2 m above the workspace and derive its MANO reference from forward kinematics.
+    m: the robot with identity-based wrist chains."""
     d = mujoco.MjData(m)
     q = {}
     for j in range(m.njnt):
@@ -71,19 +80,41 @@ def parked_pose(m: mujoco.MjModel, side: str) -> tuple[dict[str, float], dict[st
     return q, ref
 
 
+def bench_pose(q: dict[str, float], side: str, base: np.ndarray, rest: np.ndarray) -> dict:
+    """One hand's method joint values -> the benchmark's: the free wrist's 7-number pose, the fingers as they are."""
+    coords = np.array([q[n] for n in W.joint_names(side)])
+    pos, quat = W.np_coords_to_pose(coords, base, rest)
+    out = {n: v for n, v in q.items() if n not in W.joint_names(side)}
+    out[W.free_joint(side)] = [float(v) for v in np.r_[pos, quat]]
+    return out
+
+
+def wrist_bases(loaded, mode: str) -> list[dict[str, np.ndarray]]:
+    """Per case, per used hand: the policy's base rotation for its prepared wrist poses."""
+    rot = [{s: W.np_quat_to_matrix(clip[f"wrist_{s}_pose"][:, 3:]) for s in man["hand_sides"]}
+           for _, man, clip in loaded]
+    if mode == "reference":
+        return [{s: W.choose_base(r)[0] for s, r in case.items()} for case in rot]
+    shared = {s: W.choose_base(np.concatenate([case[s] for case in rot if s in case]))[0]
+              for s in R.SIDES if any(s in case for case in rot)}
+    return [{s: shared[s] for s in case} for case in rot]
+
+
 def _slug(case_id: str) -> str:
     return case_id.replace("/", "__").replace("+", "_")
 
 
-def pack(prepared: list[Path], robot_pkg: Path, output: Path, workers: int) -> dict:
+def pack(prepared: list[Path], robot_pkg: Path, output: Path, workers: int, wrist_base: str = "reference") -> dict:
+    if wrist_base not in WRIST_BASES:
+        raise ValueError(f"--wrist-base must be one of {WRIST_BASES}")
     output.mkdir(parents=True, exist_ok=False)
     robot = load_robot(robot_pkg)
     if robot.name != R.ROBOT_NAME or set(robot.hands) != {"left", "right"}:
         raise ValueError(f"{robot_pkg}: a two-handed {R.ROBOT_NAME} package is required")
     R.install_naming(robot.semantics)
-    rspec = R.robot_spec(robot.mjcf)
-    rmodel = rspec.compile()
+    rmodel = R.wrist_chain_spec(R.robot_spec(robot.mjcf)).compile()
     joint_names = [mujoco.mj_id2name(rmodel, mujoco.mjtObj.mjOBJ_JOINT, j) for j in range(rmodel.njnt)]
+    rest = {s: R.rest_position(rmodel, s) for s in R.SIDES}
     parked = {s: parked_pose(rmodel, s) for s in R.SIDES}
 
     clips_dir = output / "clips"
@@ -94,6 +125,7 @@ def pack(prepared: list[Path], robot_pkg: Path, output: Path, workers: int) -> d
         man, clip = load_prepared(path)
         loaded.append((path, man, clip))
         pmax = max([pmax] + [len(clip[f"obj_{s}_bodies"]) for s in man["hand_sides"]])
+    bases = wrist_bases(loaded, wrist_base)
     for i, (path, man, clip) in enumerate(loaded):
         case_id = f"{man['dataset']}/{man['profile']}/{R.ROBOT_NAME}"
         key = f"{i:02d}__{_slug(case_id)}"
@@ -101,13 +133,19 @@ def pack(prepared: list[Path], robot_pkg: Path, output: Path, workers: int) -> d
         missing = next((s for s in R.SIDES if s not in sides), None)
         park_q = parked[missing][0] if missing else {}
         T = int(man["frames"])
-        out = {k: v for k, v in clip.items() if not k.startswith(("obj_", "object_", "qpos"))}
-        # robot qpos in the group robot's joint order; joints the task lacks take the parked pose
-        cols = {n: c for c, n in enumerate(clip["qpos_joint_names"].tolist())}
+        out = {k: v for k, v in clip.items()
+               if not k.startswith(("obj_", "object_", "finger_", "wrist_", "ik_wrist_"))}
+        # robot qpos in the group robot's joint order: wrist coordinates with the case's bases, the fingers;
+        # joints the task lacks take the parked pose
+        src = {n: clip["finger_qpos"][:, c] for c, n in enumerate(clip["finger_joint_names"].tolist())}
+        for s in sides:
+            pose = clip[f"wrist_{s}_pose"].astype(np.float64)
+            coords = W.np_unwrap(pose[:, :3], pose[:, 3:], bases[i][s], rest[s])
+            src.update({n: coords[:, k] for k, n in enumerate(W.joint_names(s))})
         qpos = np.zeros((T, len(joint_names)), np.float32)
         for j, name in enumerate(joint_names):
-            if name in cols:
-                qpos[:, j] = clip["qpos"][:, cols[name]]
+            if name in src:
+                qpos[:, j] = src[name]
             elif name in park_q:
                 qpos[:, j] = park_q[name]
             else:
@@ -130,6 +168,10 @@ def pack(prepared: list[Path], robot_pkg: Path, output: Path, workers: int) -> d
             dst.parent.mkdir(parents=True)
             shutil.copy2(src, dst)
         np.savez(clips_dir / f"{key}.npz", **out)
+        case_bases = {s: bases[i].get(s, np.eye(3)) for s in R.SIDES}
+        initial = dict(man["initial_robot"])
+        if missing:
+            initial.update(bench_pose(park_q, missing, case_bases[missing], rest[missing]))
         cases.append({
             "case_id": case_id, "key": key, "slot": i, "task_id": man["task_id"], "task_path": man["task_path"],
             "demo_id": man["demo_id"],
@@ -139,7 +181,8 @@ def pack(prepared: list[Path], robot_pkg: Path, output: Path, workers: int) -> d
             "prepared": str(path), "prepared_sha256": sha256(path / "prepared.json"),
             "objects": man["objects"],
             "bodies": bodies,
-            "initial_robot": man["initial_robot"],
+            "wrist_bases": {s: b.tolist() for s, b in case_bases.items()},
+            "initial_robot": initial,
         })
 
     fps = 60.0
@@ -158,7 +201,9 @@ def pack(prepared: list[Path], robot_pkg: Path, output: Path, workers: int) -> d
     group = {
         "format": FORMAT,
         "robot": {"package": str(robot_pkg.resolve()), "robot_id": robot.robot_id, "joint_names": joint_names,
+                  "wrist_rest": {s: p.tolist() for s, p in rest.items()},
                   "parked_left": parked["left"][0], "parked_right": parked["right"][0]},
+        "wrist_base": wrist_base,
         "fps": fps, "max_bodies": pmax, "cases": cases,
         "files": {"motion.pt": sha256(output / "motion.pt")},
     }
@@ -243,8 +288,11 @@ def main(argv=None) -> None:
     ap.add_argument("--robot", type=Path, required=True, help="the two-handed robot package")
     ap.add_argument("--output", type=Path, required=True)
     ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--wrist-base", choices=WRIST_BASES, default="reference",
+                    help="granularity of the policy's wrist base rotations: per reference and hand, or per side")
     args = ap.parse_args(argv)
-    group = pack([p.resolve() for p in args.prepared], args.robot.resolve(), args.output.resolve(), args.workers)
+    group = pack([p.resolve() for p in args.prepared], args.robot.resolve(), args.output.resolve(), args.workers,
+                 args.wrist_base)
     print(f"[pack] {len(group['cases'])} cases, max {group['max_bodies']} bodies per hand -> {args.output}", flush=True)
 
 

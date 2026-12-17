@@ -3,8 +3,9 @@
     python -m flashdex_h2r.prepare --task TASK --output DIR [--mano-root /datasets/mano] [--workers 6]
 
 Writes DIR/clip.npz (the native retargeted/<clip>.npz layout at 60 Hz, frame k = common time k/60 s, with
-the robot qpos named by qpos_joint_names), DIR/objects/<part>/visual.obj (body-frame visual meshes) and
-DIR/prepared.json (task identity, object sets, IK statistics and file hashes; written last).
+the IK solution as wrist_<side>_pose (position, wxyz quaternion of the free wrist) and finger_qpos named by
+finger_joint_names), DIR/objects/<part>/visual.obj (body-frame visual meshes) and DIR/prepared.json (task
+identity, object sets, IK statistics and file hashes; written last). Only the hands the task uses are prepared.
 """
 
 from __future__ import annotations
@@ -28,10 +29,11 @@ from omegaconf import OmegaConf  # noqa: E402
 
 from flashdex_h2r import inputs as I  # noqa: E402
 from flashdex_h2r import robot as R  # noqa: E402
+from flashdex_h2r import wrist as W  # noqa: E402
 from h2r_io import load_task  # noqa: E402
-from flashdex_h2r.ik import build_ik_spec, quality, run_attempts, target_names  # noqa: E402
+from flashdex_h2r.ik import build_ik_spec, ik_bases, quality, run_attempts, target_names, wrist_poses  # noqa: E402
 
-FORMAT = "flashdex-h2r-prepared-v1"
+FORMAT = "flashdex-h2r-prepared-v2"
 REPO = SRC.parent
 IK_CONFIG = REPO / "config" / "retarget" / "kinematic_retargeting.yaml"
 
@@ -79,11 +81,13 @@ def prepare(task_dir: Path, output: Path, mano_root: str, workers: int, ik_overr
 
     cfg = ik_config(ik_overrides)
     t_ik = time.time()
+    chosen = ik_bases(clip, sides)
+    bases = {s: b for s, (b, _) in chosen.items()}
 
     def spec_fn():
-        return build_ik_spec(task, cfg.scene, model)[0]
+        return build_ik_spec(task, cfg.scene, model, sides, bases)[0]
 
-    spec, obj_names, info = build_ik_spec(task, cfg.scene, model)
+    spec, obj_names, info = build_ik_spec(task, cfg.scene, model, sides, bases)
     ref = I_reference(clip, sides, obj_names, part_pose, info["owner"])
     seed_name = f"{demo.dataset}__{demo.profile}"
     ctx = dict(semantics=task.robot.semantics, spec_fn=spec_fn, sides=sides, obj_names=obj_names, ref=ref,
@@ -96,15 +100,25 @@ def prepare(task_dir: Path, output: Path, mano_root: str, workers: int, ik_overr
         raise RuntimeError(f"native best_run cropped {crop} frames, the reference pads {I.PAD_FRAMES}")
     flags = quality(spec.compile(), ctx, res)
 
+    ik_model = spec.compile()
+    ik_names = [mujoco.mj_id2name(ik_model, mujoco.mjtObj.mjOBJ_JOINT, j) for j in range(ik_model.njnt)]
+    ik_names = ik_names[: res["qpos"].shape[1]]                 # the robot's joints come first, then the objects
     robot_model = R.robot_spec(task.robot.mjcf).compile()
-    qpos_names = [mujoco.mj_id2name(robot_model, mujoco.mjtObj.mjOBJ_JOINT, j) for j in range(robot_model.njnt)]
+    rest = {s: R.rest_position(robot_model, s) for s in sides}
+    poses = wrist_poses(res["qpos"], ik_names, sides, bases, rest)
+    fingers = [n for n in ik_names if not any(n in W.joint_names(s) for s in sides)]
     out = {k: (v[crop:] if isinstance(v, np.ndarray) and v.ndim > 0 and len(v) == n_frames else v)
            for k, v in clip.items()}
-    out["qpos"] = res["qpos"].astype(np.float32)
-    out["qpos_joint_names"] = np.array(qpos_names)
+    for s in sides:
+        out[f"wrist_{s}_pose"] = poses[s]
+        out[f"ik_wrist_{s}_base"] = bases[s]
+    out["finger_qpos"] = res["qpos"][:, [ik_names.index(n) for n in fingers]].astype(np.float32)
+    out["finger_joint_names"] = np.array(fingers)
     out["ik_tip_err_mean_m"] = np.float64(res["tip_error_mean_m"])
     out["ik_restarts"] = np.int64(len(res["log"]) - 1)
-    T = len(out["qpos"])
+    T = len(out["finger_qpos"])
+    solution_margin = {s: float(np.degrees(W.margin(W.quat_to_matrix(W._t(poses[s][:, 3:]))[:, :, 2],
+                                                     W._t(bases[s])))) for s in sides}
     if T != len(demo.time_s) * 2 - 1:
         raise RuntimeError(f"prepared reference has {T} frames for {len(demo.time_s)} common frames")
     for s in sides:
@@ -123,7 +137,8 @@ def prepare(task_dir: Path, output: Path, mano_root: str, workers: int, ik_overr
         trimesh.Trimesh(mm.vertices, mm.faces, process=False).export(path)
         files[str(path.relative_to(output))] = sha256(path)
 
-    initial = dict(zip(qpos_names, map(float, out["qpos"][0])))
+    initial = dict(zip(fingers, map(float, out["finger_qpos"][0])))
+    initial.update({W.free_joint(s): [float(v) for v in poses[s][0]] for s in sides})
     manifest = {
         "format": FORMAT,
         "task_id": task.task_id, "demo_id": demo.demo_id, "robot_id": task.robot.robot_id,
@@ -142,6 +157,8 @@ def prepare(task_dir: Path, output: Path, mano_root: str, workers: int, ik_overr
         "initial_robot": initial,
         "ik": {"config": OmegaConf.to_container(cfg, resolve=True), "targets": target_names(sides) + obj_names,
                "pairs": info["pairs"], "tip_error_mean_m": float(res["tip_error_mean_m"]),
+               "wrist_chain": {s: {"base": bases[s].tolist(), "reference_margin_deg": float(np.degrees(chosen[s][1])),
+                                   "solution_margin_deg": solution_margin[s]} for s in sides},
                "restarts": int(len(res["log"]) - 1), "log": res["log"], "quality": flags,
                "attempt_seconds": attempt_seconds, "seconds": ik_seconds, "workers": workers},
         "seconds": time.time() - t_start,
