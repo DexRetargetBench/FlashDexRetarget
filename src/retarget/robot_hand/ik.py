@@ -53,7 +53,7 @@ def _ik_model(spec: mujoco.MjSpec, names: list[str], cfg) -> mujoco.MjModel:
         body = spec.worldbody.add_body(name=f"target_{n}", mocap=True)
         body.add_site(name=f"target_{n}", size=[0.01, 0.01, 0.01], group=1)
         c = _constraint(n, cfg.constraints)
-        data = np.zeros(11)
+        data = np.zeros(mujoco.mjNEQDATA)
         data[10] = c["torque"]
         eq = spec.add_equality(name=f"eq_{n}", type=c["type"], name1=n, name2=f"target_{n}",
                                objtype=mujoco.mjtObj.mjOBJ_SITE, data=data)

@@ -26,7 +26,7 @@ H2R 保留其 IK 配方、`motion.pt` 结构、FlashSAC 学习器与超参数、
 | 物理后端 | `simulator/isaacsim`（PhysX） | `flashdex_h2r/mjwarp`：每个 task 一个 MJWarp 模型（来自 task 的 `scene.xml`），按 CUDA graph 推进；环境按 clip 帧数分到各 task。原生 Isaac 适配层的 env、command、sensor adapter 与 per-env-object 分配照常复用 |
 | 部署 | 无评估客户端，只有仿真内的原生评估 | `flashdex_h2r.evaluate`：不创建物理，用评估帧（关节、物体 body、接触记录）驱动同一组 views 和 managers，输出解码、滤波后的具名关节目标。`flashdex_h2r.replay`：不读观测，提交成功归档中逐步记录的关节目标 |
 | 成功归档 | `RolloutRecord` 保存关节、动作、根部与物体位姿 | `H2RRolloutRecord` 在此基础上增加 reset 时的关节状态和逐步实际施加的关节位置目标，供回放使用；归档的选取规则不变 |
-| 环境 | `requirements/isaac_cu128.txt`（Isaac Sim／Lab） | `requirements/h2r.lock`：Torch 2.9.0、MuJoCo 3.11.0、mujoco-warp 3.11.0、Warp 1.16.0；SciPy、trimesh、fast_simplification 固定为原生版本；bench 加载器 `h2r-io` 固定为 h2r_bench 的 tag `h2r-io-v1`。原生导入的对照环境另见 `requirements/h2r-native-import.txt` |
+| 环境 | `requirements/isaac_cu128.txt`（Isaac Sim／Lab） | `requirements/h2r.lock`：Torch 2.9.0、MuJoCo 4.0.1、mujoco-warp 4.0.1、Warp 1.16.0；SciPy、trimesh、fast_simplification 固定为原生版本；bench 加载器 `h2r-io` 固定为 h2r_bench 的 tag `h2r-io-v1`。原生导入的对照环境另见 `requirements/h2r-native-import.txt` |
 
 控制器不能提交物体状态、辅助力、reset 或提前终止。训练 seed（42）与评估 seed 分开；同一 task 的 `sim`、`sim-dr` 使用同一 checkpoint 或归档。
 方法私有仿真中的状态只用于训练和诊断，实际成绩来自 bench 的 physical rollout。

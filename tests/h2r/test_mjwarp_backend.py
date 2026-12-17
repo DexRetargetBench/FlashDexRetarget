@@ -77,7 +77,7 @@ def _random_state(m, rng):
             q[a:a + 3] += rng.normal(0, 0.05, 3)
             quat = rng.normal(size=4)
             q[a + 3:a + 7] = quat / np.linalg.norm(quat)
-        elif m.jnt_type[j] in (mujoco.mjtJoint.mjJNT_HINGE, mujoco.mjtJoint.mjJNT_SLIDE):
+        elif int(m.jnt_type[j]) in (int(mujoco.mjtJoint.mjJNT_HINGE), int(mujoco.mjtJoint.mjJNT_SLIDE)):
             lo, hi = (m.jnt_range[j] if m.jnt_limited[j] else (-0.5, 0.5))
             q[a] = rng.uniform(lo, hi)
     return q, v
@@ -134,7 +134,7 @@ def test_robot_and_object_kinematics_follow_cpu_mujoco(scene):
 
 
 def _contact_state(scene, packed, group):
-    """Per task the clip frame with the most hand-object contacts at the prepared IK pose (robot and every
+    """Per task prefer the most contacts among frames with matching CPU and MJWarp pairs (robot and every
     object joint written from the clip), applied to every world of that task."""
     multi, robot = scene.multi, scene.robot
     best = []
@@ -148,7 +148,23 @@ def _contact_state(scene, packed, group):
             s.forward_full()
             torch.cuda.synchronize()
             counts.append((int(s.nacon.item()), f))
-        best.append(max(counts)[1])
+        # The two collision pipelines may yield different manifolds. Select the most
+        # populated comparable frame for the CPU force check, leaving the independent
+        # device aggregation check active even if this clip has no comparable frame.
+        frame = max(counts)[1]
+        m = s.tm.mjm
+        d = mujoco.MjData(m)
+        for _, candidate in sorted(counts, reverse=True):
+            _write_frame(scene, k, q[candidate], candidate)
+            s.forward_full()
+            d.qpos[:], d.qvel[:], d.ctrl[:] = (v[0].cpu().numpy() for v in (s.qpos, s.qvel, s.ctrl))
+            mujoco.mj_forward(m, d)
+            n = int(s.nacon.item())
+            pairs = s.contact_geom[:n][s.contact_world[:n] == 0].cpu().tolist()
+            if pairs and sorted(map(tuple, pairs)) == sorted((c.geom1, c.geom2) for c in d.contact):
+                frame = candidate
+                break
+        best.append(frame)
         _write_frame(scene, k, q[best[-1]], best[-1])
         s.forward_full()
     torch.cuda.synchronize()

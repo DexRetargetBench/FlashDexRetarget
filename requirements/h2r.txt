@@ -2,8 +2,8 @@
 # The native Isaac stack (requirements/isaac_cu128.txt) is not used on this path.
 torch==2.9.0
 numpy==1.26.4
-mujoco==3.11.0
-mujoco-warp==3.11.0
+mujoco==4.0.1
+mujoco-warp==4.0.1
 warp-lang==1.16.0
 scipy==1.15.3        # native freeze
 trimesh==4.5.1       # native freeze (mesh sampling / decimation)
