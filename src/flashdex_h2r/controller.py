@@ -41,9 +41,13 @@ def sha256(path: Path) -> str:
 
 
 def interaction_steps(cfg, env_steps):
+    """Interaction steps completed since the start of training, including the runs a resumed run continued.
+
+    `env_steps` counts from the start (a resumed run starts at `step_offset`); every run of a group uses the
+    same number of training environments."""
     if env_steps is None:
         return None
-    return (int(env_steps) - int(cfg.step_offset)) // int(cfg.num_train_envs)
+    return int(env_steps) // int(cfg.num_train_envs)
 
 
 class Controller:
