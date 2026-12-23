@@ -4,7 +4,7 @@ Runs the native FlashDexRetarget recipe on sealed `h2r-task-v2` task directories
 robot `vw_free_sharpa_wave`) and serves the trained policy to the H2R evaluator (`h2r-evaluation-v2`).
 Usage: [docs/h2r-usage.md](../../docs/h2r-usage.md). What differs from upstream and what is kept:
 [docs/upstream-differences.md](../../docs/upstream-differences.md). The free wrist and the wrist coordinates
-the method keeps on top of it: [issue #1](https://github.com/dex-synth/FlashDexRetarget/issues/1).
+the method keeps on top of it: [issue #1](https://github.com/DexRetargetBench/FlashDexRetarget/issues/1).
 
 | Module | Role |
 | --- | --- |

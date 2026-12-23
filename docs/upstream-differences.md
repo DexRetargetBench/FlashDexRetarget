@@ -5,7 +5,7 @@
 | 对照对象 | 版本与范围 |
 | --- | --- |
 | original | `Holiday-Robot/FlashDexRetarget@6f95e133aa4b7ca6a784eac93725df3de4d41509`（remote `upstream`） |
-| H2R 兼容版 | `dex-synth/FlashDexRetarget`；H2R 代码在 `src/flashdex_h2r/`，配方标识 `flashdex-h2r-train-v2`，产物格式 `flashdex-h2r-prepared-v2`／`flashdex-h2r-group-v2`／`flashdex-h2r-training-v2` |
+| H2R 兼容版 | `DexRetargetBench/FlashDexRetarget`；H2R 代码在 `src/flashdex_h2r/`，配方标识 `flashdex-h2r-train-v2`，产物格式 `flashdex-h2r-prepared-v2`／`flashdex-h2r-group-v2`／`flashdex-h2r-training-v2` |
 | 共同评估 | DexRetargetBench（h2r-bench）封存的 task 包与独立 physical rollout |
 
 选定的上游流水线是 `scripts/retarget/<dataset>.sh`（导入 → 物理 IK → 打包 `motion.pt`）→ `train.py`（Isaac Sim／PhysX 上的 FlashSAC）→ 原生评估与成功归档。
@@ -34,7 +34,7 @@ H2R 保留其 IK 配方、`motion.pt` 结构、FlashSAC 学习器与超参数、
 
 ## 腕坐标与基准朝向
 
-free joint 与串联链的区别及处理方式记录在 [issue #1](https://github.com/dex-synth/FlashDexRetarget/issues/1)。实现（`flashdex_h2r/wrist.py`）：
+free joint 与串联链的区别及处理方式记录在 [issue #1](https://github.com/DexRetargetBench/FlashDexRetarget/issues/1)。实现（`flashdex_h2r/wrist.py`）：
 
 - **坐标**：位置 = 静止位置 p0 + (x, y, z)；朝向 = B·Rx(roll)·Ry(pitch)·Rz(yaw)。B 是该参考、该手的基准朝向，奇异方向（手的 z 轴平行于 B 的 x 轴）由 B 放到远离参考朝向的地方。
 - **基准朝向的粒度**：`pack --wrist-base reference`（默认）为每条参考、每只手选一个 B：B 的 x 轴取与该参考各帧手部 z 轴的最小夹角最大的方向（v0.4 的 89 只手中最小 42.6°，中位数 73.8°），再绕 x 轴旋转使 roll 的圆周均值为零。`--wrist-base side` 每侧共用一个 B。单手 task 中缺失一侧的 B 为单位阵。

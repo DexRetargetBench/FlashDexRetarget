@@ -8,7 +8,7 @@ carriage's rest position p0, then three rotations. Here the rotations carry a co
 
 The coordinates are singular where the hand's z axis is parallel to B's x axis (|pitch| = 90 deg), so B is
 chosen per reference to keep that axis far from the hand's z axis over the whole reference
-(https://github.com/dex-synth/FlashDexRetarget/issues/1). Pose -> coordinates has two Euler solutions, each
+(https://github.com/DexRetargetBench/FlashDexRetarget/issues/1). Pose -> coordinates has two Euler solutions, each
 2 pi periodic per component; a readback takes the candidate nearest an anchor (the current reference
 coordinates, or the previous frame while unwrapping a reference).
 
