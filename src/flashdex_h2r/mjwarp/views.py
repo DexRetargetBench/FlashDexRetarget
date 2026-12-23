@@ -135,6 +135,7 @@ class RobotView:
         self._base = _t(np.stack(base), dev).repeat_interleave(counts, 0)              # (B, 2, 3, 3)
         self._has_park = [bool(x.any()) for x in self._park]
         self._wrist_memo: tuple | None = None
+        self.memoize_wrist = True  # False while a step is traced: the memo compares tensor values
         self.data = RobotData(self)
 
     # mjlab name lookups
@@ -191,7 +192,7 @@ class RobotView:
         reference coordinates, else the targets), recomputed whenever the state or the anchor changes."""
         anchor = (self.anchor_fn() if self.anchor_fn is not None else self._target)[:, self._wrist_cols]
         memo = self._wrist_memo
-        if memo is not None and memo[0] == self._clock.token and torch.equal(memo[1], anchor):
+        if self.memoize_wrist and memo is not None and memo[0] == self._clock.token and torch.equal(memo[1], anchor):
             return memo[2], memo[3]
         q, v = self._free_state()
         coords = W.pose_to_coords(q[..., :3], q[..., 3:], self._base, self._rest, anchor)

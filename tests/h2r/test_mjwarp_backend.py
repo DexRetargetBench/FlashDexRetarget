@@ -387,6 +387,56 @@ def _term_differences(manager, a, b):
     return out
 
 
+def _hello(case, task, joint_names, B):
+    from flashdex_h2r import robot as R
+
+    return {"type": "hello", "protocol": "h2r-evaluation-v2", "task_id": case["task_id"], "demo_id": case["demo_id"],
+            "robot_id": case["robot_id"], "robot_name": R.ROBOT_NAME, "dt_s": 1 / 240, "end_tick": 240,
+            "joint_names": joint_names, "joint_units": task.robot.semantics["joint_units"],
+            "object": task.object_binding,
+            "observation": {"contacts": True, "contact_coverage": "robot-all-v1"},
+            "episodes": [{"episode_id": f"seed-{i}", "seed": i} for i in range(B)]}
+
+
+@pytest.mark.skipif(not RUN, reason="needs FDR_H2R_RUN")
+@pytest.mark.parametrize("device, compile", [("cpu", True), ("cpu", False), (DEVICE, False)])
+def test_the_step_graph_equals_the_managers(group, device, compile):
+    """The traced step against the same managers run directly, on states, contact forces, reference frames and
+    controller states it was not traced on; a non-finite observation takes the direct path."""
+    from flashdex_h2r.controller import Controller
+    from h2r_io import load_task
+    from h2r_io.method_rollout import state_names
+
+    case = group["cases"][0]
+    task = load_task(case["task_path"])
+    ctrl = Controller(Path(RUN), checkpoint=CHECKPOINT, device=device, compile=compile)
+    ctrl.start_request(_hello(case, task, state_names(task)["joint_names"], 2))
+    graph, cmd = ctrl.graph, ctrl.cmd
+    frame, slots, gen = graph.sim.sims[0], len(graph.FRAME) + 1, torch.Generator().manual_seed(0)
+    noise = lambda x, scale: x + scale * torch.randn(x.shape, generator=gen).to(x)  # noqa: E731
+    last = int(cmd.motion_num_frames[0]) - 1
+    with torch.no_grad():
+        for step in (0, 1, last // 2, last - 1, last):
+            frame.qpos, frame.qvel = noise(frame.qpos, 0.01), noise(frame.qvel, 0.5)
+            graph.sim.kinematics_stale = True
+            x = list(graph._inputs())
+            x[slots - 1] = noise(x[slots - 1], 3.0)
+            for i, (_, name) in enumerate(graph.slots):
+                x[slots + i] = torch.full_like(x[slots + i], step) if name == "motion_steps" else \
+                    x[slots + i] if name == "_lpf_pending" and step == 0 else \
+                    torch.zeros_like(x[slots + i]) if name == "_lpf_pending" else noise(x[slots + i], 0.05)
+            state = [getattr(o, k) for o, k in graph.slots]
+            direct = [v.clone() for v in graph._forward(*x)]
+            graph._restore(state)
+            for a, b in zip(graph.graph(*x), direct, strict=True):
+                torch.testing.assert_close(a, b, rtol=0, atol=2e-3 if device != "cpu" else 2e-5)
+        graph.links._force = graph.links._force.clone()
+        graph.links._force[0, 0, 0] = float("nan")
+        graph.links.reset_since_step.zero_()
+        obs, action, fingers, poses = graph.step()
+        assert all(torch.isfinite(v).all() for v in (*obs.values(), action)) and np.isfinite(fingers).all()
+
+
 @pytest.mark.skipif(not RUN, reason="needs FDR_H2R_RUN")
 @pytest.mark.parametrize("slot", [0, 1, 2])
 def test_deployment_reproduces_the_training_policy_step_by_step(group, slot, tmp_path):
@@ -409,12 +459,7 @@ def test_deployment_reproduces_the_training_policy_step_by_step(group, slot, tmp
     task = load_task(case["task_path"])
     B = 2
     joint_names = state_names(task)["joint_names"]
-    hello = {"type": "hello", "protocol": "h2r-evaluation-v2", "task_id": case["task_id"], "demo_id": case["demo_id"],
-             "robot_id": case["robot_id"], "robot_name": R.ROBOT_NAME, "dt_s": 1 / 240, "end_tick": 240,
-             "joint_names": joint_names, "joint_units": task.robot.semantics["joint_units"],
-             "object": task.object_binding,
-             "observation": {"contacts": True, "contact_coverage": "robot-all-v1"},
-             "episodes": [{"episode_id": f"seed-{i}", "seed": i} for i in range(B)]}
+    hello = _hello(case, task, joint_names, B)
     ctrl = Controller(Path(RUN), checkpoint=CHECKPOINT, device=DEVICE)
     start = ctrl.start_request(hello)
     body_names = start["requirements"]["bodies"]

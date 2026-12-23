@@ -341,9 +341,15 @@ class FlashSACAgent(Agent):
 
     def act(self, obs: Any, deterministic: bool = False) -> np.ndarray:
         """Exploration actions (temporally repeated noise), or deterministic tanh(mean)."""
-        obs = self._layout.actor_input(self._tensor(obs))
-        actions = self._alg.act_inference(obs) if deterministic else self._alg.act(obs)
+        obs = self._tensor(obs)
+        if deterministic:
+            return self.act_inference(obs).cpu().numpy()
+        actions = self._alg.act(self._layout.actor_input(obs))
         return (self._action_bias + self._action_scale * actions).cpu().numpy()
+
+    def act_inference(self, obs: torch.Tensor) -> torch.Tensor:
+        """The deterministic action as a tensor on the agent's device."""
+        return self._action_bias + self._action_scale * self._alg.act_inference(self._layout.actor_input(obs))
 
     def observe(self, transition: MutableMapping[str, Any]) -> None:
         self._alg.add_transition(

@@ -19,13 +19,13 @@ import json
 import time
 from pathlib import Path
 
-import numpy as np
 import torch
 from omegaconf import OmegaConf, open_dict
 
 from . import robot as R
 from . import wrist as W
 from .frames import FrameContacts, FrameMultiSim, FrameState
+from .step_graph import StepGraph
 
 METHOD = "flashdexretarget"
 PROTOCOL = "h2r-evaluation-v2"
@@ -51,7 +51,8 @@ def interaction_steps(cfg, env_steps):
 
 
 class Controller:
-    def __init__(self, run: Path, checkpoint: Path | None = None, device: str = "cuda:0") -> None:
+    def __init__(self, run: Path, checkpoint: Path | None = None, device: str = "cpu",
+                 compile: bool = True) -> None:
         self.run = Path(run).resolve()
         self.training = json.loads((self.run / "h2r_training.json").read_text())
         OmegaConf.register_new_resolver("eval", lambda s: eval(s), replace=True)
@@ -61,6 +62,7 @@ class Controller:
         meta = self.checkpoint / "h2r_checkpoint.json"
         self.meta = json.loads(meta.read_text()) if meta.exists() else {}
         self.device = device
+        self.compile = compile
         # the training control period (240 Hz x 4), exact: the config stores the physics step rounded
         self.control_dt = 1.0 / round(1.0 / (float(self.cfg.sim.dt) * int(self.cfg.decimation)))
         self.trace: list[dict] = []
@@ -123,12 +125,13 @@ class Controller:
         _, env_info = flat.reset()
         self.agent = build_agent(cfg.runner.agent, flat, env_info, ev.command_name)
         self.agent.load(str(self.checkpoint))
-        self.enc_keys = sorted(k for k in env.observation_manager.active_terms if k not in ("actor", "critic"))
+        cmd._update_metrics = lambda: None  # tracking statistics of the training log; nothing here reads them
         robot = scene.robot
         self.wrists = {W.free_joint(s): i for i, s in enumerate(("left", "right"))}  # the views' wrist order
         self.joint_cols = {n: robot.joint_names.index(n) for n in hello["joint_names"] if n not in self.wrists}
         if set(hello["joint_names"]) != set(self.joint_cols) | set(self.wrists):
             raise ValueError("the task's joints differ from the policy's robot")
+        self.graph = StepGraph(env, cmd, self.agent, list(self.joint_cols.values()), self.compile)
 
     def start_request(self, hello: dict) -> dict:
         from h2r_io import client
@@ -185,19 +188,7 @@ class Controller:
         if self.k is not None:
             env.episode_length_buf += 1
             env.command_manager.compute(dt=env.step_dt)  # reference index k + 1
-        obs = env.observation_manager.compute(update_history=True)
-        self.last_obs = obs  # diagnostics: the observation groups and the action of this step
-        flat = torch.cat([obs["actor"]] + [obs[key] for key in self.enc_keys], dim=-1) if self.enc_keys \
-            else obs["actor"]
-        action = torch.as_tensor(np.asarray(self.agent.act(flat, deterministic=True)), device=self.device)
-        self.last_action = action
-        env.action_manager.process_action(action)
-        env.action_manager.apply_action()
-        robot = self.scene.robot
-        target = robot.data.joint_pos_target
-        fingers = target[:, list(self.joint_cols.values())].cpu().numpy()
-        pos, quat = robot.wrist_pose(target[:, robot._wrist_cols])
-        poses = torch.cat([pos, quat], -1).double().cpu().numpy()          # (B, 2, 7)
+        self.last_obs, self.last_action, fingers, poses = self.graph.step()  # the first two for diagnostics
         self.k = k
         commands = {}
         for r, e in zip(rows, eps):

@@ -15,6 +15,7 @@ the method keeps on top of it: [issue #1](https://github.com/dex-synth/FlashDexR
 | `mjwarp/` | MuJoCo-Warp counterpart of the Isaac adapter: per-task models and the pose servo (`sim`), entity views with the wrist coordinates and per-link contact forces (`views`), composite-object terms (`terms`), env assembly (`create`) |
 | `train` | the native FlashSAC runner on one group (native evaluation, success archive, stop when all solved) |
 | `frames`, `controller`, `evaluate` | closed-loop client: the training views and managers fed by evaluator frames |
+| `step_graph` | the deployed control step (observations, action, decoding) as one traced graph |
 | `replay` | open-loop client: the native success archive's joint targets |
 | `method_rollout` | either deployment rolled out in the training simulation, exported as the benchmark's method rollout (`method-sim`) |
 

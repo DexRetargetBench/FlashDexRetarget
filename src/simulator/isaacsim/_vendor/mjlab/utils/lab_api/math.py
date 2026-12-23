@@ -310,10 +310,10 @@ def _sqrt_positive_part(x: torch.Tensor) -> torch.Tensor:
     Reference:
         https://github.com/facebookresearch/pytorch3d/blob/main/pytorch3d/transforms/rotation_conversions.py#L91-L99
     """
-    ret = torch.zeros_like(x)
+    # (fixed-shape selections: a boolean mask index has a data-dependent shape and cannot be traced)
     positive_mask = x > 0
-    ret[positive_mask] = torch.sqrt(x[positive_mask])
-    return ret
+    root = torch.sqrt(torch.where(positive_mask, x, torch.ones_like(x)))
+    return torch.where(positive_mask, root, torch.zeros_like(x))
 
 
 @torch.jit.script
@@ -369,9 +369,9 @@ def quat_from_matrix(matrix: torch.Tensor) -> torch.Tensor:
 
     # if not for numerical problems, quat_candidates[i] should be same (up to a sign),
     # forall i; we pick the best-conditioned one (with the largest denominator)
-    return quat_candidates[torch.nn.functional.one_hot(q_abs.argmax(dim=-1), num_classes=4) > 0.5, :].reshape(
-        batch_dim + (4,)
-    )
+    # (gathered rather than selected with a boolean mask, whose data-dependent shape cannot be traced)
+    best = q_abs.argmax(dim=-1)[..., None, None].expand(batch_dim + (1, 4))
+    return quat_candidates.gather(-2, best).reshape(batch_dim + (4,))
 
 
 def _axis_angle_rotation(axis: Literal["X", "Y", "Z"], angle: torch.Tensor) -> torch.Tensor:

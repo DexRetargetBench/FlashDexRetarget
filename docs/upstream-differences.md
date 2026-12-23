@@ -41,6 +41,7 @@ free joint 与串联链的区别及处理方式记录在 [issue #1](https://gith
 - **IK**：原生求解器不变，求解模型是由 MjSpec 生成的串联链（删除 free joint，托架朝向设为 B，三个滑动轴取 B 的行，再绕局部 x、y、z 的三个铰链；平移限位 ±5 m，旋转 ±6.2 rad）。IK 结果经正向运动学换成腕部位姿写入 `clip.npz`（`wrist_<side>_pose`），训练组再按各参考的 B 读回连续的坐标（相邻帧取最近的欧拉解，再整体平移整圈使各分量居中）。
 - **训练物理**：free joint + 位姿伺服，与 bench 评估相同（伺服律、增益与最短弧规则见 bench 的机器人包）。写入时坐标经 B 换成位姿与 free joint 速度；读出时取离当前参考最近的坐标解。
 - **部署**：两种客户端都把腕部目标与初始姿态换算为 7 数世界位姿（xyz + wxyz）后提交。
+- **闭环客户端的计算**：观测、策略与动作解码仍由原生 managers 定义，启动时 trace 成一张图逐步执行（`step_graph`；CPU 上由 TorchInductor 编译，GPU 上或 `--no-compile` 时由 TorchScript 执行），省去上千个小张量算子的 Python 调度。不计算只供训练使用的 critic 观测组和跟踪统计。观测出现非有限值时该步改为直接执行 managers，保留原生的清零处理。客户端默认在 CPU 上运行（`--device`），episode 数少时比 GPU 快；策略网络在 GPU 上的卷积默认使用 TF32，两种设备的动作因此最大相差约 1e-3。
 
 正向运动学与速度：串联链与 free joint 在相同坐标下的 body 位姿一致到 1e-9，速度经 `rates_to_velocity` 换算后一致（`tests/h2r/test_wrist.py`）。
 
@@ -112,7 +113,7 @@ H2R 直接调用原生 `_ik_model`、`_track`、`best_run`、`_ik_dynamics`；�
 
 - `test_wrist.py`：坐标与位姿的往返、速度换算、展开与基准朝向；串联链与 free joint 的正向运动学与速度一致（需要 `FDR_H2R_ROBOT`）。
 - `test_pose_servo.py`（需要 CUDA 和 `FDR_H2R_TASK`）：MJWarp 伺服在 300 Hz 下 60 步内与 bench 的伺服律一致，含 180° 目标（位姿 atol 2e-4）。
-- `test_mjwarp_backend.py`（需要 CUDA 和打包好的组；提供训练 run 时运行部署测试）：MJWarp 的 body／站点位置、速度与 CPU MuJoCo 一致；逐 link 接触净力与 CPU `mj_contactForce` 一致；reset 写入全部物体关节的参考状态；腕坐标读写 free joint；占位手保持停放；把训练环境的状态作为评估帧送入闭环客户端时，24 个控制步内输出的关节目标与训练环境一致（v0.4 调试组三个 slot 最大差 7.9e-6 rad）；成功归档记录的目标与重放所得一致。
+- `test_mjwarp_backend.py`（需要 CUDA 和打包好的组；提供训练 run 时运行部署测试）：MJWarp 的 body／站点位置、速度与 CPU MuJoCo 一致；逐 link 接触净力与 CPU `mj_contactForce` 一致；reset 写入全部物体关节的参考状态；腕坐标读写 free joint；占位手保持停放；把训练环境的状态作为评估帧送入闭环客户端时，24 个控制步内输出的关节目标与训练环境一致（v0.4 调试组三个 slot 最大差 7.9e-6 rad）；成功归档记录的目标与重放所得一致；部署步的图与直接执行 managers 一致（随机状态、接触力与参考帧，CPU 与 CUDA）。
 - `test_method_rollout.py`：名称映射、包格式与两种部署的 rollout。
 
 2026-12-17 在 suite v0.4 上的核对（bench 的 `runs/methods/flashdexretarget-v0.4-dev/`）：

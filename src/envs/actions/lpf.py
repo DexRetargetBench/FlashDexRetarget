@@ -56,7 +56,7 @@ class LpfResidualAction(ResidualAction):
         # First step after reset passes through (state seeded, no stale pull).
         pending = self._lpf_pending.unsqueeze(1)
         self._lpf_state = torch.where(pending, self._processed_actions, self._lpf_state)
-        self._lpf_pending.fill_(False)
+        self._lpf_pending.zero_()
         self._lpf_state = (
             self._lpf_alpha * self._processed_actions
             + (1.0 - self._lpf_alpha) * self._lpf_state

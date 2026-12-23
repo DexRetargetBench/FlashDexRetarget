@@ -74,7 +74,7 @@ CUDA_VISIBLE_DEVICES="$GPU" bench time-stage --record "$M/runs/$D/build.jsonl" -
 | 闭环最终 checkpoint | `flashdexretarget` | `flashdex_h2r.evaluate --run RUN` | checkpoint 路径与 sha256、完成的交互步数 |
 | 开环回放成功归档 | `flashdexretarget-replay` | `flashdex_h2r.replay --run RUN` | 归档 rollout 路径与 `archive_sha256`、归档时的交互步数 |
 
-两种客户端都以 `task_id` 在训练组中查找 case；腕部目标与初始姿态以 7 数世界位姿提交，控制周期 1/60 s。闭环客户端要求 `robot-all-v1` 接触覆盖，评估服务须加 `contact_sensing.include_robot_robot=true`。回放客户端在没有归档的 task 上拒绝 start，按失败计分。
+两种客户端都以 `task_id` 在训练组中查找 case；腕部目标与初始姿态以 7 数世界位姿提交，控制周期 1/60 s。闭环客户端默认在 CPU 上运行，不需要 GPU（`--device cuda:0` 可改用 GPU）。启动时编译控制步，需要 C++ 编译器，新的张量形状约需 1 分钟，结果缓存在 `TORCHINDUCTOR_CACHE_DIR`（默认 `/tmp/torchinductor_<用户>`）；`--no-compile` 跳过编译，但每步更慢。它要求 `robot-all-v1` 接触覆盖，评估服务须加 `contact_sensing.include_robot_robot=true`。回放客户端在没有归档的 task 上拒绝 start，按失败计分。
 
 逐 case 声明。复合物体 task（ARCTIC 10 个、OakInk2 2 个）是适配变体，须单独成组：
 
